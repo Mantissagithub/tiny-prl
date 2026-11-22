@@ -39,13 +39,18 @@ that behavior. Missing or malformed guesses are not rewritten into valid moves,
 and task answers never enter model prompts.
 
 `examples/tiny/wordle.toml` replaces alphabet-sort with this environment while
-retaining the selected model preset. The bounded laptop trial uses at most six
-model turns, 32 generated tokens/turn, 192 generated tokens/episode and a
-480-token input cap within the 512-token inference context. Input/turn budgets
-can stop an episode before six legal guesses. These are trial limits, not a
-full-budget benchmark of model capability. The rollout timeout is 60 seconds;
-training also retains the launcher resource guards. No hosted sandbox or GPU is
-used. The game executes locally in the environment server.
+retaining the selected model preset. It uses a 1,024-token context for both
+inference and training and allows up to six model turns, 32 generated tokens per
+turn, and 192 generated tokens per episode. The rollout omits the cumulative
+input-token cap because re-tokenized history can be counted multiple times
+across trace branches. vLLM enforces the context window on each request. The game
+executes locally in the environment server with a 60-second rollout timeout and
+the launcher's training resource guards.
+
+A local 135M checkpoint probe through the training renderer tested 20 games on
+the five previously affected boards and another 80 games on 20 development
+boards. All 100 reached a fifth guess, with zero input-budget or output-length
+stops. The longest rendered prompt was 406 tokens.
 
 ## Verified trial
 

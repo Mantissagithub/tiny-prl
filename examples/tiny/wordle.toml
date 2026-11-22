@@ -1,5 +1,9 @@
 # primeintellect/wordle@0.1.7, ported to the pinned taskset API.
-# Six model turns and 32 tokens/turn keep this within the laptop's 512-token budget.
+seq_len = 1024
+
+[trainer.model]
+seq_len = 1024
+
 [orchestrator.train.sampling]
 max_completion_tokens = 32
 
@@ -14,5 +18,9 @@ env.player.runtime.type = "subprocess"
 env.player.runtime.fork_server = true
 env.player.max_turns = 6
 env.player.max_output_tokens = 192
-env.player.max_input_tokens = 480
+env.player.max_input_tokens = "None"
 env.player.timeout.rollout = 60
+
+[inference.vllm]
+max_model_len = 1024
+max_num_batched_tokens = 1024
