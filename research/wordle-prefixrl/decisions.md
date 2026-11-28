@@ -2,6 +2,8 @@
 
 The goal is to get SmolLM2-135M to use Wordle feedback during play. The experiment separates legal formatting, clue consistency, and exact solves. Later runs use 80 training secrets, 20 development secrets, and a separate 20-word final benchmark. Development full-game scores use four seeds per word. Pass@1 counts wins across 80 attempts. Pass@4 counts words solved at least once.
 
+The local starting weights used by the Wordle pilots match Hugging Face’s SmolLM2-135M-Instruct checkpoint. References to “base” below mean the starting weights before Wordle-specific tuning. The raw base model is recorded separately. [Checkpoint hashes and raw-model transcripts](base-model-smoke.md)
+
 ## Decisions and results
 
 | Decision | Result |
@@ -22,6 +24,79 @@ The goal is to get SmolLM2-135M to use Wordle feedback during play. The experime
 | Train the model to name the first inconsistent clue row for a proposed word. | After 192 updates on 768 examples, correct verdicts on both feedback versions rose from 0/130 to 11/130. Overall valid/invalid accuracy fell from 130/260 to 122/260. The tuned model chose only consistent or row 1 and missed all 12 row-2 contradictions. The eval was skewed toward row 1 and measured judgments with a proposed word supplied. |
 
 The isolated late-game and clue-checking tests establish development behavior under the tested budgets. Board-only solving has yet to show a repeatable gain across distinct words.
+
+## Fixed answer-pool decoding
+
+Use all 156 TextArena answers as a fixed decoding grammar. The policy chooses each guess from this list using the board feedback. The grammar is identical for every game and turn.
+
+Train the original SmolLM2-135M-Instruct initialization for 100 GRPO updates from turn one, using the existing action-bonus reward. Remove the six WordleBench overlaps from the 80 training secrets. Evaluate on the existing 20 held-out TextArena secrets with four seeds each.
+
+| Checkpoint | Legal guesses | Pass@1 | Pass@4 | Repeated guesses | Correct singleton guesses |
+|---|---:|---:|---:|---:|---:|
+| Starting model | 156 | 1/80 | 1/20 | 155 | 0/26 |
+| Step 20 | 156 | 1/80 | 1/20 | 83 | 1/113 |
+| Step 40 | 156 | 3/80 | 2/20 | 0 | 2/182 |
+| Step 60 | 156 | 1/80 | 1/20 | 0 | 1/187 |
+| Step 80 | 156 | 1/80 | 1/20 | 20 | 1/172 |
+| Step 100 | 156 | 1/80 | 1/20 | 20 | 0/167 |
+| Starting model | 10,879 | 0/80 | 0/20 | 160 | 0/13 |
+| Step 100 | 10,879 | 0/80 | 0/20 | 0 | 0/188 |
+
+The 800 training rollouts used for updates included 12 solves. The candidate bonus produced hit–miss contrast on three matched histories among these rollouts. Step 40 had the most held-out solves. Step 100 still avoided repeats with the full dictionary, and its solve count fell to zero under that grammar. All game scores here are from the TextArena development set.
+
+## Annealed letter rewards and reference KL
+
+Start fresh with the same 74 training secrets and 156-word grammar. Use a learning rate of 5e-6 and add exact per-token reverse KL to the frozen starting model on the shared legal-token support, with coefficient 0.01. The 512-token replay ceiling was above the widest observed support of 305.
+
+Count each discovered yellow letter once and use the best green count from a single guess. Interpolate yellow, green, and solve weights from 0.40/0.20/0.40 at step 20 to 0.15/0.45/0.40 at step 45 and 0.05/0.15/0.80 at step 80. Solves earn 1 throughout. This run used the scheduled reward without a separate candidate bonus.
+
+| Checkpoint | Pass@1 | Pass@4 | Repeats | Fixed singleton hits |
+|---|---:|---:|---:|---:|
+| Starting model | 2/80 | 2/20 | 155 | 0/80 |
+| Step 20 | 1/80 | 1/20 | 100 | 0/80 |
+| Step 40 | 1/80 | 1/20 | 72 | 0/80 |
+| Step 60 | 1/80 | 1/20 | 40 | 0/80 |
+| Step 80 | 1/80 | 1/20 | 30 | 0/80 |
+| Step 100 | 1/80 | 1/20 | 54 | 0/80 |
+
+Every trained checkpoint won the same game that the fresh starting baseline already solved. Step 100 scored 0/80 with the full dictionary. Training had 6/800 exact solves, three in the final 20 updates. The unweighted yellow and green scores rose from 0.22 and 0.12 in the first 20 updates to 0.54 and 0.26 in the last 20. Mean reference KL was 0.042 nats per token over the final ten updates. The run combines reward, learning-rate, and KL changes, so the results measure their joint effect.
+
+## Learning-rate sweep
+
+Run four fresh 100-update arms with the same annealed reward, 156-word grammar, and reference KL coefficient of 0.01. All schedules average 5e-6. The multi-step schedule halves after updates 20 and 80 while preserving optimizer state.
+
+| Schedule | Training solves | Step-100 pass@1 | Step-100 pass@4 | Step-100 singleton hits | Step-100 repeats |
+|---|---:|---:|---:|---:|---:|
+| Constant | 4/800 | 1/80 | 1/20 | 0/80 | 38 |
+| Linear decay | 12/800 | 1/80 | 1/20 | 0/80 | 17 |
+| Phase-wise halving | 16/800 | 1/80 | 1/20 | 0/80 | 9 |
+| Cosine decay | 11/800 | 3/80 | 2/20 | 0/80 | 0 |
+
+The frozen starting model scored 1/80 and made 160 repeats. Cosine reached 3/80 at updates 80 and 100. Both checkpoints reproduced the same three wins and guess sequences as the previous fixed-reward run's step 40. All 20 checkpoints scored 0/80 on the same fixed singleton boards. Halving yielded the most solve contrast in training, while cosine had the strongest full-game development result. Each schedule had one training run.
+
+## Proposed reward gates
+
+Use two consecutive, non-overlapping 10-update training windows for each transition. Each window contains 80 rollouts used for training. Restart the windows at phase entry and score raw yellow discovery and best-green fraction on unsolved games.
+
+- Discovery to placement. Require mean yellow discovery of at least 0.35 in both windows.
+- Placement to solving. Require mean best-green fraction of at least 0.22 in both windows. Require at least one complete group with a win and a loss in each window, at least three such groups combined, and wins on at least two distinct secrets across them.
+- Keep solve weight at 0.40 in discovery and placement. Increase it to 0.80 once the solve gate passes. Keep fixed singleton boards as the development check for clue use.
+
+The older solve-only advancement gates never fired. The green-heavy run increased green reward from 0.045 to 0.093 between its first ten updates and updates 81–90, with a single training solve. Applying the proposed gates retrospectively to the 156-word traces puts discovery at step 40 for all four LR arms and step 50 for the earlier annealed run. The solve gate is met at step 60 for linear, 70 for cosine, and 100 for halving. Constant and the earlier annealed run miss it by step 100. These crossings describe runs with time-based weights. They calibrate the thresholds for a future gated run.
+
+## Gated reward run with LR halving
+
+Keep the sweep's LR drops after updates 20 and 80. Apply fixed yellow, green, and solve weights of 0.40/0.20/0.40 in discovery, 0.15/0.45/0.40 in placement, and 0.05/0.15/0.80 in solve. Gate checks resume from saved trainer and orchestrator state. A scheduler checkpoint serialization fix passed a save, load, resave, and second-resume test before the measured run.
+
+| Phase | Updates | Training solves |
+|---|---|---:|
+| Discovery | 1–30 | 3/240 |
+| Placement | 31–100 | 10/560 |
+| Solve | 101–130 | 6/240 |
+
+Discovery passed with yellow scores of 0.362 and 0.564. Placement passed with green scores of 0.276 and 0.221 and three mixed groups on three secrets. The run stopped at 130 after all 30 solve-heavy updates.
+
+The frozen starting model scored 1/80 pass@1 and 1/20 pass@4. Step 100 scored 3/80 and 2/20, compared with 1/80 and 1/20 in the time-based halving arm. Step 120 peaked at 4/80 and 3/20. Step 130 returned to 3/80 and 2/20. All eight checkpoints scored 0/80 on fixed singleton boards. Steps 40 through 130 produced zero repeats in the evaluated full games. This was one training run.
 
 ## Next decision
 
