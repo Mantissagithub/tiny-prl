@@ -720,6 +720,12 @@ class TrainerConfig(BaseConfig):
         return self
 
     @model_validator(mode="after")
+    def reject_skip_scheduler(self):
+        if self.ckpt is not None and self.ckpt.skip_scheduler:
+            raise ValueError("ckpt.skip_scheduler is not supported by the RL trainer; it always restores the scheduler")
+        return self
+
+    @model_validator(mode="after")
     def full_optimizer_offload_requires_supported_optimizer(self):
         if self.model.offload == "full" and self.optim.type not in ("adamw", "sign_sgd"):
             raise ValueError("Full optimizer offload only supports AdamW and SignSGD")
