@@ -45,6 +45,7 @@ from prime_rl.orchestrator.batch import BatchPacker
 from prime_rl.orchestrator.ckpt import build_state, setup_ckpt_manager
 from prime_rl.orchestrator.clients import AdminPlane, InferenceClient, setup_admin_plane
 from prime_rl.orchestrator.concurrency import ConcurrencyController
+from prime_rl.orchestrator.demonstration_replay import DemonstrationReplay
 from prime_rl.orchestrator.dispatcher import Dispatcher, DispatcherMode
 from prime_rl.orchestrator.envs import EvalEnvs, TrainEnvs
 from prime_rl.orchestrator.eval_sink import EvalSink
@@ -63,6 +64,7 @@ from prime_rl.orchestrator.types import (
     TrainBatch,
 )
 from prime_rl.orchestrator.utils import (
+    episode_env_name,
     episode_staleness,
     eval_work,
     intercept_vf_logging,
@@ -255,6 +257,11 @@ class Orchestrator:
 
         # Transports are local setup — initialize them before the env and inference waits.
         self.packer = BatchPacker(config)
+        self.demonstration_replay = (
+            DemonstrationReplay(config.demonstration_replay, config.seq_len)
+            if config.demonstration_replay is not None
+            else None
+        )
         get_logger().info(f"Initializing micro batch sender ({config.rollout_transport})")
         self.sender = setup_batch_sender(
             config.output_dir, config.num_train_workers, self.progress.step, config.rollout_transport
@@ -540,6 +547,9 @@ class Orchestrator:
             kind = episode.run.work.type
             step = episode.run.work.step if kind == "eval" else self.progress.step
             stamp_arrival([episode], kind, step)
+            if kind == "train":
+                algorithm = self.train_envs.get(episode_env_name(episode)).algorithm
+                algorithm.prepare_episode(episode, episode.run.work.step)
             await monitors.log([episode], step, kind, "all")
 
             if kind == "eval":
@@ -661,7 +671,8 @@ class Orchestrator:
         await monitors.log_annotations(annotations)
 
         pack_start_time = time.perf_counter()
-        micro_batch_grid = await asyncio.to_thread(self.packer.pack, batch.samples)
+        demonstrations = self.demonstration_replay.for_step(step) if self.demonstration_replay is not None else []
+        micro_batch_grid = await asyncio.to_thread(self.packer.pack, batch.samples + demonstrations)
         pack_time = time.perf_counter() - pack_start_time
         # Sending blocks until every trainer rank requested the batch, so the wait is the time
         # the orchestrator spent waiting on the trainer for the next policy.
@@ -691,6 +702,9 @@ class Orchestrator:
                 "time/send_batch": send_batch_time,
                 "step": step,
             }
+            if demonstrations:
+                metrics["demonstration_replay/samples"] = len(demonstrations)
+                metrics["demonstration_replay/target_tokens"] = sum(sum(sample.mask) for sample in demonstrations)
             # Staleness of the shipped cohort, decomposed into its in-flight and
             # in-queue shares. Queue drops are reported with rollout windows.
             staleness = [episode_staleness(episode, step) for episode in effective]

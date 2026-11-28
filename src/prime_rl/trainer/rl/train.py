@@ -33,6 +33,7 @@ from prime_rl.trainer.rl.loss import (
     compute_entropy,
     compute_loss,
     _mismatch_kl_from_log_ratio,
+    masked_reverse_kl,
     selective_log_softmax,
     selective_log_softmax_with_sampling_mask,
     selective_topk_log_softmax,
@@ -145,6 +146,12 @@ def train(config: TrainerConfig):
     loading_from_ckpt_later = checkpoint_step is not None
     model = setup_model(config.model, parallel_dims, loading_from_ckpt_later)
     logger.debug(f"Initialized model in {format_time(time.perf_counter() - t0)}")
+
+    reference = None
+    if config.masked_reference_kl_coef:
+        logger.info(f"Loading frozen starting model for masked KL (coefficient={config.masked_reference_kl_coef})")
+        reference_config = config.model.model_copy(update={"ac": None, "compile": None})
+        reference = setup_model(reference_config, parallel_dims).eval().requires_grad_(False)
 
     processor = None
     mm_adapter = None
@@ -464,6 +471,32 @@ def train(config: TrainerConfig):
                     f"labels shape {tuple(labels.shape)}"
                 )
 
+            reference_support_logprobs = support_valid = None
+            if reference is not None and loss_mask.any():
+                if sampling_mask is None:
+                    raise ValueError("Masked reference KL requires replayed sampling masks for all RL tokens")
+                support_valid = sampling_mask >= 0
+                if not support_valid.any(-1)[shift_tensor_left(loss_mask, pad_value=False)].all():
+                    raise ValueError("A trainable token has no valid sampling support for masked reference KL")
+                topk_ids = sampling_mask
+                with torch.no_grad(), maybe_record_function("reference_forward"):
+                    ref_out = forward(
+                        reference,
+                        input_ids,
+                        position_ids,
+                        labels=labels,
+                        temperature=temperatures,
+                        seq_lens=seq_lens,
+                        sampling_mask=sampling_mask,
+                        topk_ids=topk_ids,
+                    )
+                    reference_support_logprobs = ref_out.get("topk_logprobs")
+                    if reference_support_logprobs is None:
+                        reference_support_logprobs = selective_topk_log_softmax(
+                            ref_out["logits"] / temperatures.unsqueeze(-1), topk_ids, sampling_mask, labels
+                        )
+                    del ref_out
+
             # Forward pass with per-token temperatures
             with maybe_record_function("forward"), maybe_activation_offloading(config.model.ac_offloading):
                 out = forward(
@@ -511,7 +544,7 @@ def train(config: TrainerConfig):
             out["entropy"] = shift_tensor_right(
                 out["entropy"], pad_value=torch.log(torch.tensor(float(vocab_size))).item()
             )
-            trainer_topk = out.get("topk_logprobs")
+            trainer_topk = out.get("topk_logprobs") if score_centering else None
             if trainer_topk is not None:
                 trainer_topk = torch.cat([torch.zeros_like(trainer_topk[:, :1]), trainer_topk[:, :-1]], dim=1)
 
@@ -541,6 +574,23 @@ def train(config: TrainerConfig):
                 if sampler_support_complete is not None
                 else None,
             )
+
+            if reference is not None:
+                kl_values = out["logprobs"].new_empty(0)
+                support_width = kl_values
+                if reference_support_logprobs is not None:
+                    action_positions = shift_tensor_left(loss_mask, pad_value=False)
+                    valid = support_valid[action_positions]
+                    kl_values = masked_reverse_kl(
+                        out["topk_logprobs"][action_positions],
+                        reference_support_logprobs[action_positions],
+                        valid,
+                    )
+                    weights = rl_weights[loss_mask] if rl_weights is not None else 1.0
+                    loss = loss + config.masked_reference_kl_coef * (kl_values * weights).sum() / rl_scale
+                    support_width = valid.sum(-1).float()
+                tensors["masked_reference_kl"].append(kl_values.detach().cpu())
+                tensors["masked_reference_support"].append(support_width.cpu())
 
             # Backward pass
             with maybe_record_function("backward"):

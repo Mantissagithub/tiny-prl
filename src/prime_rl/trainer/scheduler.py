@@ -1,10 +1,25 @@
 from __future__ import annotations
 
+from collections import Counter
+
 from torch.optim import Optimizer
-from torch.optim.lr_scheduler import ConstantLR, CosineAnnealingLR, LinearLR, LRScheduler, SequentialLR
+from torch.optim.lr_scheduler import ConstantLR, CosineAnnealingLR, LinearLR, LRScheduler, MultiStepLR, SequentialLR
 
 from prime_rl.configs.trainer import SchedulerConfig
 from prime_rl.trainer.optim import OffloadOptimizer, OptimizerLike
+
+
+class CheckpointableMultiStepLR(MultiStepLR):
+    def state_dict(self):
+        state = super().state_dict()
+        # Distributed checkpoint paths stringify mapping keys when flattening.
+        state["milestones"] = {str(step): count for step, count in self.milestones.items()}
+        return state
+
+    def load_state_dict(self, state_dict):
+        state = dict(state_dict)
+        state["milestones"] = Counter({int(step): count for step, count in state["milestones"].items()})
+        super().load_state_dict(state)
 
 
 def _get_base_optimizer(optimizer: OptimizerLike) -> Optimizer:
@@ -116,6 +131,10 @@ def setup_scheduler(
                 warmup_steps=scheduler_config.warmup_steps,
                 lr=lr,
                 min_lr=scheduler_config.min_lr,
+            )
+        case "multistep":
+            return CheckpointableMultiStepLR(
+                base_optimizer, milestones=scheduler_config.milestones, gamma=scheduler_config.gamma
             )
         case _:
             raise ValueError(f"Invalid scheduler type: {scheduler_config.type}")

@@ -696,6 +696,8 @@ def test_policy_sources_accept_different_top_p_values():
     [
         ({}, {}, False),
         ({"top_p": 0.9}, {"max_completion_tokens": 200, "reasoning_effort": "high"}, False),
+        ({"extra_body": {"structured_outputs": {"grammar": 'root ::= "yes"'}}}, {}, True),
+        ({"top_k": 8, "extra_body": {"structured_outputs": {"grammar": 'root ::= "yes"'}}}, {}, False),
         ({}, {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}, False),
         ({}, {"temperature": 1.0}, True),
         ({}, {"temperature": None}, True),

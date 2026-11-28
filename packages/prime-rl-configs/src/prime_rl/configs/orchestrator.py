@@ -259,6 +259,10 @@ class TrainSourceConfig(EnvConfig):
             | {"min_p", "logprobs", "return_token_ids", "cache_salt"}
         )
         sampling = vf.SamplingConfig(**self.sampling.model_dump(exclude_none=True))
+        if getattr(sampling, "structured_outputs", None) is not None:
+            if self.sampling.top_k is None:
+                raise ValueError("Structured outputs in policy rollouts require top_k for sampling replay")
+            supported.add("structured_outputs")
         if getattr(sampling, "extra_args", None) == {"prl_replay": self.sampling.truncates_distribution()}:
             supported.add("extra_args")
         if unsupported := sampling.model_dump(exclude_none=True).keys() - supported:
@@ -470,6 +474,14 @@ class OrchestratorControlConfig(ControlConfig):
     """Port the control API listens on, next to the trainer's 8040 on a single node."""
 
 
+class DemonstrationReplayConfig(BaseConfig):
+    path: Path
+    """JSONL with token_ids and a boolean loss_mask for each demonstration."""
+
+    samples_per_step: int = Field(1, ge=1)
+    weight: float = Field(0.1, gt=0, allow_inf_nan=False)
+
+
 class OrchestratorConfig(BaseConfig):
     model: ModelConfig = ModelConfig()
     """The model being trained: its model fields plus the client of the live
@@ -478,6 +490,9 @@ class OrchestratorConfig(BaseConfig):
     ``"policy"``."""
 
     train: TrainConfig = TrainConfig()
+
+    demonstration_replay: DemonstrationReplayConfig | None = None
+    """Append supervised demonstrations to each online training batch."""
 
     tokenizer: TokenizerConfig = TokenizerConfig()
 

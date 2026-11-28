@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from prime_rl.configs.orchestrator import DemonstrationReplayConfig
 from prime_rl.orchestrator.batch import (
     _is_multimodal_sample,
     build_bin_cost,
@@ -10,6 +11,7 @@ from prime_rl.orchestrator.batch import (
     prepare_batch,
     prepare_sample,
 )
+from prime_rl.orchestrator.demonstration_replay import DemonstrationReplay
 from prime_rl.transports.batch.types import (
     MicroBatch,
     MMImageRef,
@@ -18,6 +20,32 @@ from prime_rl.transports.batch.types import (
     SamplingMask,
     TrainingSample,
 )
+
+
+def test_demonstration_replay_preserves_loss_routing(tmp_path):
+    path = tmp_path / "demos.jsonl"
+    path.write_text(
+        '{"token_ids":[1,2,3],"loss_mask":[false,false,true]}\n{"token_ids":[4,5,6],"loss_mask":[false,true,true]}\n'
+    )
+    replay = DemonstrationReplay(DemonstrationReplayConfig(path=path, weight=0.25), seq_len=8)
+    assert replay.for_step(3) == replay.for_step(1)
+    demo = replay.for_step(2)[0]
+    rollout = TrainingSample(
+        token_ids=[1, 2, 3],
+        mask=[False, True, True],
+        logprobs=[0.0, -0.5, -0.5],
+        temperatures=[1.0] * 3,
+        env_name="rollout",
+        advantages=[0.0, 1.0, 1.0],
+    )
+    [[batch]] = prepare_batch(rollouts=[rollout, demo], seq_len=8, num_train_workers=1, bin_cost=build_bin_cost(None))
+    assert batch.ce_weights is not None
+    assert batch.rl_weights is not None
+    for name, mask, rl_weight, ce_weight in zip(
+        batch.env_names, batch.loss_mask, batch.rl_weights, batch.ce_weights, strict=True
+    ):
+        if mask:
+            assert (rl_weight, ce_weight) == ((1.0, 0.0) if name == "rollout" else (0.0, 0.25))
 
 
 def _routed_experts(data, dtype=np.uint8):
@@ -148,6 +176,7 @@ def test_prepare_sample_truncates_sampling_mask_logprobs_with_ids():
     assert micro_batch.sampling_mask is not None
     assert micro_batch.sampling_mask.ids == ids[:12]
     assert micro_batch.sampling_mask.logprobs == logprobs[:12]
+
 
 @pytest.mark.parametrize(
     ("rollout_count", "num_train_workers", "expected_batches_per_worker"), [(4, 2, 2), (5, 2, 3), (7, 1, 7), (11, 4, 3)]

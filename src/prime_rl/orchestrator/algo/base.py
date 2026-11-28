@@ -42,6 +42,9 @@ class Algorithm:
     async def score_episode(self, episode: vf.Episode) -> None:
         """Assign rollout-local annotations to one finalized episode."""
 
+    def prepare_episode(self, episode: vf.Episode, dispatch_step: int) -> None:
+        """Apply dispatch-dependent reward weights before recording the episode."""
+
     async def score_group(self, episodes: list[vf.Episode]) -> None:
         """Assign group-relative annotations to a finalized cohort."""
 

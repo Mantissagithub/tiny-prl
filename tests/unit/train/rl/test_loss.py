@@ -9,11 +9,33 @@ from prime_rl.trainer.rl.loss import (
     _mismatch_kl_from_log_ratio,
     compute_entropy,
     compute_loss,
+    masked_reverse_kl,
     ref_kl_loss_fn,
     setup_rl_loss_fn,
 )
 
 pytestmark = [pytest.mark.gpu]
+
+
+def test_masked_reverse_kl_matches_categorical_kl_and_ignores_padding():
+    logits = torch.tensor([[0.5, -0.25]], requires_grad=True)
+    reference = torch.tensor([[0.25, 0.75]])
+    policy_logprobs = logits.log_softmax(-1)
+    reference_logprobs = reference.log()
+    padded = torch.tensor([[float("-inf")]])
+    actual = masked_reverse_kl(
+        torch.cat((policy_logprobs, padded), dim=-1),
+        torch.cat((reference_logprobs, padded), dim=-1),
+        torch.tensor([[True, True, False]]),
+    )
+    expected = torch.distributions.kl_divergence(
+        torch.distributions.Categorical(logits=logits),
+        torch.distributions.Categorical(probs=reference),
+    )
+    torch.testing.assert_close(actual, expected)
+    (expected_grad,) = torch.autograd.grad(expected.sum(), logits, retain_graph=True)
+    (actual_grad,) = torch.autograd.grad(actual.sum(), logits)
+    torch.testing.assert_close(actual_grad, expected_grad)
 
 
 def test_grpo_loss():

@@ -204,6 +204,14 @@ class GRPOAlgoConfig(BaseAlgoConfig):
     """Optional callable import path. Receives shaped FP32 rewards and sampled-token lengths;
     returns one finite scalar advantage per trainable trace. None uses length-weighted GRPO."""
 
+    action_bonus_reward: str | None = None
+    """Optional reward reported on the trace but credited via ``trace.info["action_bonus"]``.
+    Entries contain a sampled node index, a shared decision-state key, and a weighted reward
+    value. The values are centered within each decision state in the rollout group."""
+
+    reward_weights_fn: str | None = None
+    """Optional import path for a callable mapping a rollout's dispatch step to named reward weights."""
+
     length_penalty: LengthPenaltyConfig | None = None
     """Linear length penalty subtracted from each reward before the GRPO baseline (see ``LinearLengthPenaltyConfig``): a ``pass_rate``-scaled sum of output-token, input-token, and turns terms, each normalized by the group's own max for that quantity. None disables it."""
 

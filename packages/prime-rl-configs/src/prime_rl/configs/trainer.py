@@ -393,8 +393,25 @@ class CosineSchedulerConfig(BaseConfig):
     """Minimum learning rate to converge to."""
 
 
+class MultiStepSchedulerConfig(BaseConfig):
+    type: Literal["multistep"] = "multistep"
+
+    milestones: list[Annotated[int, Field(gt=0)]] = Field(min_length=1)
+    """Completed optimizer updates after which to multiply the learning rate."""
+
+    gamma: float = Field(0.5, gt=0, allow_inf_nan=False)
+    """Learning rate multiplier applied once at each milestone."""
+
+    @model_validator(mode="after")
+    def validate_milestones(self):
+        if self.milestones != sorted(set(self.milestones)):
+            raise ValueError("Learning rate milestones must be strictly increasing")
+        return self
+
+
 SchedulerConfig: TypeAlias = Annotated[
-    ConstantSchedulerConfig | LinearSchedulerConfig | CosineSchedulerConfig, Field(discriminator="type")
+    ConstantSchedulerConfig | LinearSchedulerConfig | CosineSchedulerConfig | MultiStepSchedulerConfig,
+    Field(discriminator="type"),
 ]
 
 
@@ -612,6 +629,9 @@ class TrainerConfig(BaseConfig):
     loss: LossConfig = IPOLossConfig()
     """Loss config for the rl loss component (see ``setup_rl_loss_fn``). The ce / ref_kl components are fixed and do not read this."""
 
+    masked_reference_kl_coef: float = Field(0.0, ge=0, allow_inf_nan=False)
+    """Reverse KL coefficient for RL tokens, using the replayed sampling support and the frozen starting model."""
+
     optim: OptimizerConfig = AdamWConfig()
 
     scheduler: SchedulerConfig = ConstantSchedulerConfig()
@@ -772,6 +792,17 @@ class TrainerConfig(BaseConfig):
     @model_validator(mode="after")
     def validate_scheduler_steps(self):
         validate_scheduler(self.scheduler, self.max_steps)
+        return self
+
+    @model_validator(mode="after")
+    def validate_masked_reference_kl(self):
+        if self.masked_reference_kl_coef and (
+            self.model.cp != 1 or self.model.vlm is not None or self.model.lora is not None
+            or self.enable_router_replay or self.data.fake is not None
+        ):
+            raise ValueError("Masked reference KL requires text-only full-weight RL without CP, router replay or fake data")
+        if self.masked_reference_kl_coef and self.loss.type == "icepop" and self.loss.score_centering:
+            raise ValueError("Masked reference KL and IcePop score centering cannot share the LM-head scores")
         return self
 
     @model_validator(mode="after")

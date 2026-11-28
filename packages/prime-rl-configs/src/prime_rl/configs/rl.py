@@ -623,6 +623,15 @@ class RLConfig(BaseConfig):
         return self
 
     @model_validator(mode="after")
+    def validate_masked_reference_kl_sources(self):
+        if self.trainer.masked_reference_kl_coef and any(
+            env.algo.type != "grpo" or not env.sampling.truncates_distribution()
+            for env in self.orchestrator.train.source
+        ):
+            raise ValueError("Masked reference KL requires GRPO sources with sampling replay")
+        return self
+
+    @model_validator(mode="after")
     def auto_setup_sampling_mask_capture(self):
         """Truncated train sampling needs the inference server to return the sampling
         masks the trainer replays (OrchestratorConfig guarantees truncating

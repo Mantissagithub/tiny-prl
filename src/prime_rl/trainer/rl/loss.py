@@ -160,6 +160,13 @@ def _mismatch_kl_from_log_ratio(log_importance_ratio: Tensor) -> Tensor:
     return mismatch_kl.clamp(max=metric_limit)
 
 
+def masked_reverse_kl(logprobs: Tensor, reference_logprobs: Tensor, valid: Tensor) -> Tensor:
+    """Sum reverse KL over the valid entries of a shared, padded token support."""
+    logprobs = logprobs.masked_fill(~valid, 0.0)
+    reference_logprobs = reference_logprobs.masked_fill(~valid, 0.0)
+    return (logprobs.exp() * (logprobs - reference_logprobs)).sum(dim=-1)
+
+
 def _capped_importance_ratio(log_importance_ratio: Tensor, max_ratio: float) -> Tensor:
     capped_log_ratio = log_importance_ratio.detach().clamp(max=log_importance_ratio.new_tensor(max_ratio).log())
     return torch.exp(capped_log_ratio + (log_importance_ratio - log_importance_ratio.detach()))
