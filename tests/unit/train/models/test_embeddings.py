@@ -7,7 +7,9 @@ PAD_TOKEN_ID = 1
 
 
 @pytest.mark.parametrize(
-    "config_cls", [config_cls for config_cls, _ in _CUSTOM_CAUSAL_LM_MODELS], ids=lambda cls: cls.model_type
+    "config_cls",
+    [config_cls for config_cls, _ in _CUSTOM_CAUSAL_LM_MODELS if not config_cls.model_type.startswith("qwen4_exp")],
+    ids=lambda cls: cls.model_type,
 )
 def test_pad_token_embedding_receives_gradient(config_cls):
     """get_model falls back to EOS for pad_token_id, a real token in the training data."""

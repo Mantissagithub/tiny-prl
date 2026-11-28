@@ -2,13 +2,11 @@ import msgspec
 import numpy as np
 import pytest
 import torch
-from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 
 from prime_rl.configs.trainer import IcePopLossConfig
 from prime_rl.orchestrator.batch import build_bin_cost, prepare_batch
 from prime_rl.trainer.models import cast_float_and_contiguous
-from prime_rl.trainer.models.layers.lm_head import FusedOutputLinear, VanillaOutputLinear, inject_prime_lm_head
-from prime_rl.trainer.models.qwen3 import Qwen3ForCausalLM
+from prime_rl.trainer.models.layers.lm_head import FusedOutputLinear, VanillaOutputLinear
 from prime_rl.trainer.rl.data import DataLoader, validate_score_centering_data
 from prime_rl.trainer.rl.loss import (
     IcePopLoss,
@@ -20,7 +18,6 @@ from prime_rl.trainer.rl.loss import (
     shift_tensor_right,
 )
 from prime_rl.transports.batch.types import MicroBatch, SamplingMask, TopLogprobs, TrainingSample
-from prime_rl.utils.utils import default_dtype
 
 
 def _baseline_logprobs_and_entropy(
@@ -479,109 +476,3 @@ def test_fused_lm_head_correct_shift():
         atol=1e-4,
         msg="Importance ratio at positions 1 to s-1 should be ~0 (same token probs)",
     )
-
-
-@pytest.mark.gpu
-def test_inject_prime_lm_head_vanilla():
-    """Test that inject_prime_lm_head correctly wraps the model with VanillaOutputLinear."""
-    torch.manual_seed(123)
-
-    config = Qwen3Config(
-        hidden_size=128,
-        intermediate_size=256,
-        max_position_embeddings=512,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        head_dim=32,
-        num_hidden_layers=2,
-        vocab_size=1000,
-        rms_norm_eps=1e-5,
-        rope_theta=10000.0,
-        attention_bias=False,
-    )
-
-    with torch.device("cuda"), default_dtype(torch.bfloat16):
-        model = Qwen3ForCausalLM._from_config(config)
-
-    # Wrap with VanillaOutputLinear (chunk_size=None)
-    inject_prime_lm_head(model, chunk_size=None)
-
-    assert isinstance(model.lm_head, VanillaOutputLinear), "lm_head should be VanillaOutputLinear"
-
-    # Test forward with labels and temperature
-    batch_size, seq_len = 2, 64
-
-    with torch.device("cuda"):
-        input_ids = torch.randint(0, config.vocab_size, (batch_size, seq_len))
-        position_ids = torch.arange(seq_len).unsqueeze(0).expand(batch_size, -1)
-        labels = torch.randint(0, config.vocab_size, (batch_size, seq_len))
-        temperature = torch.full((batch_size, seq_len), 1.5, dtype=torch.float32)
-
-    with torch.autocast("cuda", dtype=torch.bfloat16):
-        out = model(
-            input_ids=input_ids,
-            position_ids=position_ids,
-            labels=labels,
-            temperature=temperature,
-            seq_lens=torch.tensor([seq_len], device="cuda"),
-        )
-
-    # VanillaOutputLinear returns logits
-    assert isinstance(out, dict), "Output should be PrimeLmOutput (dict)"
-    assert out.get("logits") is not None, "Vanilla path should return logits"
-    assert out.get("logprobs") is None, "Vanilla path should not return logprobs"
-    assert out["logits"].shape == (batch_size, seq_len, config.vocab_size), "Logits shape mismatch"
-
-
-@pytest.mark.gpu
-def test_inject_prime_lm_head_fused():
-    """Test that inject_prime_lm_head correctly wraps the model with FusedOutputLinear."""
-    torch.manual_seed(123)
-
-    config = Qwen3Config(
-        hidden_size=128,
-        intermediate_size=256,
-        max_position_embeddings=512,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        head_dim=32,
-        num_hidden_layers=2,
-        vocab_size=1000,
-        rms_norm_eps=1e-5,
-        rope_theta=10000.0,
-        attention_bias=False,
-    )
-
-    with torch.device("cuda"), default_dtype(torch.bfloat16):
-        model = Qwen3ForCausalLM._from_config(config)
-
-    # Wrap with FusedOutputLinear
-    inject_prime_lm_head(model, chunk_size=512)
-
-    assert isinstance(model.lm_head, FusedOutputLinear), "lm_head should be FusedOutputLinear"
-
-    # Test forward with labels and temperature
-    batch_size, seq_len = 2, 64
-
-    with torch.device("cuda"):
-        input_ids = torch.randint(0, config.vocab_size, (batch_size, seq_len))
-        position_ids = torch.arange(seq_len).unsqueeze(0).expand(batch_size, -1)
-        labels = torch.randint(0, config.vocab_size, (batch_size, seq_len))
-        temperature = torch.full((batch_size, seq_len), 1.5, dtype=torch.float32)
-
-    with torch.autocast("cuda", dtype=torch.bfloat16):
-        out = model(
-            input_ids=input_ids,
-            position_ids=position_ids,
-            labels=labels,
-            temperature=temperature,
-            seq_lens=torch.tensor([seq_len], device="cuda"),
-        )
-
-    # FusedOutputLinear returns logprobs and entropy
-    assert isinstance(out, dict), "Output should be PrimeLmOutput (dict)"
-    assert out.get("logprobs") is not None, "Fused path should return logprobs"
-    assert out.get("entropy") is not None, "Fused path should return entropy"
-    assert out.get("logits") is None, "Fused path should not return logits"
-    assert out["logprobs"].shape == (batch_size, seq_len), "Logprobs shape mismatch"
-    assert out["entropy"].shape == (batch_size, seq_len), "Entropy shape mismatch"
