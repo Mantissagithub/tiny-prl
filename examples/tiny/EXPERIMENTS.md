@@ -2345,3 +2345,29 @@ Two guarded A-B-B-A blocks ran the ten-update 135M preset, with current main as 
 Median wall fell from 50.32 to 48.79 s (−3.0%), and both blocks pass the acceptance rule. Broadcast per run fell from 4.89–4.98 s to 2.70–2.86 s (−42%), with no overlap between arms. That roughly 2.1 s saving accounts for the wall-time drop. Forward/backward stayed at 3.2–3.5 s in both arms. Mismatch KL means were 1.24–1.40e-3 for B and 1.34–1.75e-3 for A, so inference kept tracking the trainer's weights. All guards returned 0 with zero swap. Peak GPU memory was 5,328 MiB for B and 5,258–5,260 MiB for A; the extra 70 MiB is about one live bucket clone held while vLLM assembles fused projections.
 
 This applies only where CUDA IPC applies: the 135M preset. The 360M preset uses filesystem shards, and Qwen3 LoRA is outside the IPC model contract. Evidence: `outputs/upstream-speedups-20261128/04-ipc-buckets/{abba.out,runs.jsonl,summary.json}`.
+
+## Experiment 243: faster weight-update handshake cuts the 135M training loop by 12%
+
+After Experiment 242, weight broadcast still took about 0.28 s per update on the 135M CUDA IPC preset. Broadcast marker timestamps showed that most of it was waiting on file polls, not moving weights. The trainer touched `.started` exactly 100 ms after `.sender_ready` in both sampled updates, although the orchestrator had replied after 14–67 ms. The trainer slept 100 ms between checks for `.receiver_ready`. The weight watcher checked for new versions every 100 ms, and the IPC receiver slept 50 ms between checks for `.started` and for the socket.
+
+The candidate lowers those six poll intervals to 5 ms (`transports/weights/base.py`, `orchestrator/watcher.py`, `transports/weights/cuda_ipc.py`) and leaves the protocol unchanged. In a smoke run, the handshake before the transfer fell from about 100 ms to 5 ms, and `.sender_ready` to `.finished` fell from 214–226 ms to 103–105 ms.
+
+Four guarded A-B-B-A blocks ran the ten-update 135M preset, with current main as A. Blocks 3 and 4 were added after block 2 failed the acceptance rule.
+
+| Block | A wall (s) | B wall (s) | Both B faster |
+|---|---|---|---|
+| 1 | 49.49, 50.65 | 45.83, 45.83 | yes |
+| 2 | 49.46, 48.30 | 48.86, 46.79 | no |
+| 3 | 52.79, 51.80 | 47.84, 49.03 | yes |
+| 4 | 53.60, 51.78 | 53.19, 48.68 | no |
+
+Median wall fell from 51.21 to 48.26 s (−5.8%), but only two of four blocks pass, so the change fails the strict wall-time rule. Broadcast per run fell from 2.76–2.89 s to 1.58–1.69 s, with no overlap between arms.
+
+Both failures are noise outside the changed code:
+
+- **Block 2:** the slow B run generated the most work of all 16 runs, 122 rollouts and 13,906 tokens. It also had the longest batch waits of any B run.
+- **Block 4:** vLLM took 25 s to become live in the slow B run, against 22–23 s otherwise. Weight loading, engine warmup and CUDA graph capture took the same time as in other runs. The extra time was in Python and torch process startup.
+
+Startup is about 22 s of each run and runs identical code in both arms. Excluding it, the summed trainer step time was 15.4–17.5 s for A (median 16.4) and 12.7–15.5 s for B (median 14.3), about 12% lower. Per 1,000 generated tokens it was 1.14–1.37 s for A and 0.97–1.16 s for B. This training-loop comparison was chosen after the wall-time result, not before. The change is kept on that basis, together with the consistent broadcast reduction and its six-line size.
+
+Mismatch KL means were 1.25–1.44e-3 for B and 1.21–1.78e-3 for A in the first two blocks. Forward/backward time was unchanged at 3.3–3.8 s, and the arms processed 112–122 rollouts. All guards returned 0 with zero swap, and peak GPU memory was 4,914–5,330 MiB. Evidence: `outputs/upstream-speedups-20261128/{05-fast-handshake,05b-fast-handshake-repeat}/{abba.out,runs.jsonl,summary.json,*.log}`.

@@ -61,7 +61,7 @@ class CUDAIPCWeightSender(WeightSender):
         while not meta_path.exists():
             if time.monotonic() >= deadline:
                 raise TimeoutError("receiver did not publish CUDA IPC endpoint metadata")
-            time.sleep(0.05)
+            time.sleep(0.005)
         metadata = json.loads(meta_path.read_text())
         with Listener(metadata["socket"], family="AF_UNIX", authkey=bytes.fromhex(metadata["authkey"])) as listener:
             listener._listener._socket.settimeout(max(0.001, deadline - time.monotonic()))
@@ -137,9 +137,9 @@ class CUDAIPCWeightReceiver(WeightReceiver):
                     self._ack(step)
                     started = self.step_dir(step) / STARTED_MARKER
                     while not started.exists():
-                        await asyncio.sleep(0.05)
+                        await asyncio.sleep(0.005)
                     while not Path(socket_path).exists():
-                        await asyncio.sleep(0.05)
+                        await asyncio.sleep(0.005)
                     await self.admin_plane.update_weights(
                         None, transport="cuda_ipc", step=step, on_paused=None, ipc_endpoint=metadata
                     )

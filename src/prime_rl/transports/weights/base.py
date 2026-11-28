@@ -94,7 +94,7 @@ class WeightSender(ABC):
                 # raise weight_broadcast.timeout if this trips on long eval epochs.
                 self.logger.warning(f"Still waiting for the broadcast receiver after {now - start:.0f}s")
                 last_log = now
-            time.sleep(0.1)
+            time.sleep(0.005)
         self.logger.debug("Receiver ready, starting the transfer")
 
     @abstractmethod
@@ -157,7 +157,7 @@ class WeightReceiver(ABC):
         while not sender_ready.exists():
             if cancelled is not None and cancelled():
                 raise asyncio.CancelledError
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.005)
 
     def _ack(self, step: int) -> None:
         """Acknowledge the offered version — unblocks the waiting trainer."""
