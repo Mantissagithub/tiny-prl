@@ -2328,3 +2328,20 @@ The same screen was repeated on the other two presets. The warmup port routes it
 | Qwen3-0.6B LoRA, 10 updates | 96.9, 102.5, 95.7, 102.5 | 93.8, 102.8, 98.4, 97.2 | -1.9% | 0/2 |
 
 Warmup lowers total forward/backward time on both (360M 2.83-3.38 to 2.21-2.61 s; Qwen 7.93-8.27 to 6.30-7.77 s), about 0.6-1.5 s per run. Run-to-run spread is 7-14 s, so neither median change clears the strict block rule. Rejected on all three presets. Orchestrator full-GC pauses total 0.612 s (360M) and 0.824 s (Qwen) per run, under 1% of wall time, and neither preset enables sampling masks, so the other decisions hold for all presets. Evidence: `outputs/upstream-speedups-20261128/`.
+
+## Experiment 242: bucketed CUDA IPC weight updates cut 135M RL wall time
+
+The production CUDA IPC sender still sent the 272 BF16 wire tensors one at a time, with a CUDA synchronize and an acknowledgement round trip per tensor. Experiment 112 had measured a five-bucket prototype at 79.8 ms against 315.1 ms per update, but that protocol was never integrated. On the 135M preset, weight broadcast took 5.17 s per ten-update run, against 3.33 s of forward/backward.
+
+The sender now packs consecutive tensors into the same 64 MB slab at 256-byte-aligned offsets and synchronizes once per bucket. It sends the slab view with a `(name, offset, shape)` list. The receiver clones the used part of the slab once, acknowledges, and yields views of the clone to the layerwise loader, so the trainer packs the next bucket while vLLM loads the current one. The receiver's parameter-set, canonical-name and staging-storage checks are unchanged. Wire dtype, slab size and the numerical settings are unchanged, and so are the venv and dependency revisions.
+
+Two guarded A-B-B-A blocks ran the ten-update 135M preset, with current main as A and the bucketed protocol as B:
+
+| Block | A wall (s) | B wall (s) | Both B faster |
+|---|---|---|---|
+| 1 | 53.62, 49.82 | 49.32, 48.76 | yes |
+| 2 | 50.82, 49.26 | 48.81, 48.21 | yes |
+
+Median wall fell from 50.32 to 48.79 s (−3.0%), and both blocks pass the acceptance rule. Broadcast per run fell from 4.89–4.98 s to 2.70–2.86 s (−42%), with no overlap between arms. That roughly 2.1 s saving accounts for the wall-time drop. Forward/backward stayed at 3.2–3.5 s in both arms. Mismatch KL means were 1.24–1.40e-3 for B and 1.34–1.75e-3 for A, so inference kept tracking the trainer's weights. All guards returned 0 with zero swap. Peak GPU memory was 5,328 MiB for B and 5,258–5,260 MiB for A; the extra 70 MiB is about one live bucket clone held while vLLM assembles fused projections.
+
+This applies only where CUDA IPC applies: the 135M preset. The 360M preset uses filesystem shards, and Qwen3 LoRA is outside the IPC model contract. Evidence: `outputs/upstream-speedups-20261128/04-ipc-buckets/{abba.out,runs.jsonl,summary.json}`.

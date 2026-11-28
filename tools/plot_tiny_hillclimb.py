@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the tiny-prl hill-climb poster (examples/tiny/hillclimb.png).
 
-Every number is embedded from examples/tiny/EXPERIMENTS.md (Experiments 1-241);
+Every number is embedded from examples/tiny/EXPERIMENTS.md (Experiments 1-242);
 the script reads no other file. The first positional argument is accepted for
 CLI compatibility and is not used.
 
@@ -107,7 +107,7 @@ SERVING = {
     "R22 (R22_SERVING_PILOT.json, serial pilot)": ((4.20, 3.93), (4.24, 8.58)),
 }
 
-# Experiment index. Outcome codes and lanes for all 241 experiments.
+# Experiment index. Outcome codes and lanes for all 242 experiments.
 OUTCOMES = {
     "V": "verified (kept)",
     "C": "component-only",
@@ -577,6 +577,8 @@ next(exps for key, _, exps in LANES if key == "R").append(239)
 LANES[-1][2].append(240)
 CODES["X"].append(241)
 next(exps for key, _, exps in LANES if key == "R").append(241)
+CODES["V"].append(242)
+next(exps for key, _, exps in LANES if key == "R").append(242)
 
 # Callouts: (experiment, lane, text, x offset in experiments, y offset in lanes, alignment).
 CALLOUTS = [
@@ -621,10 +623,10 @@ def register_fonts() -> tuple[str, str]:
 def check_index() -> None:
     codes_of = {e: code for code, exps in CODES.items() for e in exps}
     lanes_of = {e: key for key, _, exps in LANES for e in exps}
-    assert len(codes_of) == sum(map(len, CODES.values())) == 241
-    assert len(lanes_of) == sum(len(exps) for _, _, exps in LANES) == 241
-    assert sorted(codes_of) == list(range(1, 242)), "every experiment needs exactly one outcome"
-    assert sorted(lanes_of) == list(range(1, 242)), "every experiment needs exactly one lane"
+    assert len(codes_of) == sum(map(len, CODES.values())) == 242
+    assert len(lanes_of) == sum(len(exps) for _, _, exps in LANES) == 242
+    assert sorted(codes_of) == list(range(1, 243)), "every experiment needs exactly one outcome"
+    assert sorted(lanes_of) == list(range(1, 243)), "every experiment needs exactly one lane"
 
 
 class Page:
@@ -955,7 +957,7 @@ def draw_timeline(pg, top):
     height = 1.55
     lane_row = {key: 3 - idx for idx, (key, _, _) in enumerate(LANES)}
     ax = pg.axes(2.3, top, PAGE_W - GUTTER - 2.3, height)
-    ax.set_xlim(0, 241)
+    ax.set_xlim(0, 242)
     ax.set_ylim(-0.6, 3.6)
     for key, label, _ in LANES:
         ax.axhline(lane_row[key], color=RULE, linewidth=0.6, zorder=0)
@@ -987,7 +989,7 @@ def draw_timeline(pg, top):
             va="center",
         )
     ax.set_yticks([])
-    ax.set_xticks([1, 25, 50, 75, 100, 125, 150, 175, 241])
+    ax.set_xticks([1, 25, 50, 75, 100, 125, 150, 175, 242])
     ax.get_xticklabels()[-1].set_ha("right")
     ax.set_xlabel(
         "experiment number, chronological (ledger order)", fontsize=7.1, color=SUB, fontfamily=pg.prose, labelpad=2
@@ -1046,7 +1048,7 @@ def draw_footer(pg, y):
             "measured on one kernel, trainer step or memory, with no end-to-end RL win established. Validated: a "
             "correctness or capacity result, not a speed claim. Rejected: not kept, or slower. Fails parity: a strict "
             "numerical gate failed. Blocked: a watchdog, OOM or host-floor stop with no result. Source: "
-            "examples/tiny/EXPERIMENTS.md, Experiments 1-241; the numbers are embedded in "
+            "examples/tiny/EXPERIMENTS.md, Experiments 1-242; the numbers are embedded in "
             "tools/plot_tiny_hillclimb.py.",
             175,
         ),
@@ -1621,7 +1623,7 @@ def build(output: Path, prose: str, mono: str) -> None:
     fig = plt.figure(figsize=(PAGE_W, PAGE_H), dpi=DPI, facecolor="white")
     pg = Page(fig, prose, mono)
 
-    pg.text(GUTTER, 0.28, "examples/tiny/EXPERIMENTS.md · experiments 1-241", size=6.8, color=SUB, mono=True)
+    pg.text(GUTTER, 0.28, "examples/tiny/EXPERIMENTS.md · experiments 1-242", size=6.8, color=SUB, mono=True)
     pg.text(GUTTER, 0.52, "tiny-prl hill climb · RTX 4060 Laptop", size=24, color=INK, weight="normal")
     pg.text(
         GUTTER,
@@ -1699,7 +1701,7 @@ def build(output: Path, prose: str, mono: str) -> None:
     pg.section(
         17.1,
         "04",
-        "Index of all 241 experiments",
+        "Index of all 242 experiments",
         "One marker per experiment on one timeline, four lanes, colored by outcome as the ledger records it.",
     )
     draw_timeline(pg, 17.95)

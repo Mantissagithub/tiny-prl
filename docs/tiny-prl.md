@@ -214,11 +214,14 @@ one API server. LoRA, quantized inference, Dynamo clients, multi-GPU, and
 multi-node deployments are unsupported. Startup checks reject incompatible
 models and allocator settings.
 
-The sender streams tensors through a fixed 64 MB CUDA slab and waits for an
-acknowledgement before reusing it. vLLM defers fused projection loading, so the
-receiver snapshots each tensor before passing it to the layerwise loader. This
-keeps buffered Q/K/V and gate/up tensors intact without a full-model wire
-buffer; snapshots add transient GPU memory while a layer is assembled.
+The sender packs consecutive tensors into a fixed 64 MB CUDA slab and sends
+each full slab as one bucket, waiting for an acknowledgement before reusing it.
+The receiver copies each bucket out of the slab, acknowledges it, and passes
+views of that copy to the layerwise loader, so the trainer packs the next bucket
+while vLLM loads the current one. vLLM defers fused projection loading, so a
+bucket copy stays alive until the layers it feeds are assembled. This keeps
+buffered Q/K/V and gate/up tensors intact without a full-model wire buffer, at
+the cost of about one bucket of transient GPU memory.
 
 Production parity matched all 182 unique vLLM parameter hashes and deterministic
 token IDs and logprobs against a filesystem update. The run also preserved the

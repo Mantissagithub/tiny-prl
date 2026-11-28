@@ -83,21 +83,25 @@ class CUDAIPCWeightUpdateWorker(Worker):
                     if message[1] != count:
                         raise RuntimeError("CUDA IPC tensor count mismatch")
                     break
-                index, name, tensor = message
-                if index != count or name in received or name == "lm_head.weight":
-                    raise ValueError("invalid CUDA IPC tensor sequence")
-                if tensor.device.type != "cuda" or tensor.dtype != torch.bfloat16:
+                _, start, entries, staging = message
+                if start != count:
+                    raise ValueError("invalid CUDA IPC bucket sequence")
+                if staging.device.type != "cuda" or staging.dtype != torch.bfloat16:
                     raise ValueError("CUDA IPC payload must be CUDA BF16")
-                if tensor.numel() * tensor.element_size() > 64_000_000:
-                    raise ValueError("CUDA IPC tensor exceeds the 64MB slab")
-                received.add(name)
-                imported_ptrs.add(tensor.untyped_storage().data_ptr())
-                snapshot = tensor.clone()
-                yield name, snapshot
+                if staging.numel() * staging.element_size() > 64_000_000:
+                    raise ValueError("CUDA IPC bucket exceeds the 64MB slab")
+                imported_ptrs.add(staging.untyped_storage().data_ptr())
+                bucket = staging.clone()
                 torch.cuda.synchronize(device)
-                del tensor, snapshot, message
+                del staging, message
+                count += len(entries)
                 connection.send(("ack", count))
-                count += 1
+                for name, offset, shape in entries:
+                    if name in received or name == "lm_head.weight":
+                        raise ValueError("invalid CUDA IPC tensor sequence")
+                    received.add(name)
+                    yield name, bucket[offset : offset + shape.numel()].view(shape)
+                del bucket
             if not received:
                 raise RuntimeError("empty CUDA IPC update")
             return count
