@@ -2300,3 +2300,22 @@ The first screen passes exact hidden/KV bits at both batches and contexts 32/128
 A second private control requests 25% shared-memory carveout once before timing, testing explicit L1 preference without a per-token setter call. Its GPU instruction words exactly match the shared-only candidate. This is a requested driver preference, not a measured physical cache allocation. Exact and graph checks pass again, but B1 changes -0.012/+0.243/-0.013%, strict 1/3,0/3,1/3. Rejected too. B2 timing shifts are a byte-identical placebo, not a gain.
 
 Both builds hide CUDA and are bounded to one CPU, 2 GiB memory, zero job swap and 120 s. Both inner/outer GPU screens pass resource guards with zero job swap. No serving sweep, RL timing sweep or production change follows the failed first screens. The memory reduction is retained as research evidence only. Evidence: `prime-kernels/research/smollm2_360m_decode/experiments/lossless-b1-shared-trim-r1/`.
+
+## Experiment 241: upstream Prime-RL speedups screened; none accepted
+
+Upstream Prime-RL main (9935809d, 2026-11-27) carries eight performance changes since the fork point. Each was checked against the 135M CUDA IPC preset (10 updates, batch 4, `max_num_seqs = 2`) without changing the pinned venv or any dependency revision.
+
+| Upstream change | Decision | Reason |
+| --- | --- | --- |
+| 953695c4 trainer warmup | rejected by A-B-B-A | ported as opt-in `trainer.warmup`; see below |
+| 78e74686, 194a1c6d, c225aaa4 adaptive concurrency | not ported | requires a newer verifiers revision; tuned for large inference pools |
+| 8e95af5c sampler sync removal | not applicable | only runs with sampling masks, which this preset does not enable |
+| 00f3e395, 70956f1f numpy rollout streams | not ported | bump verifiers, renderers and uv.lock |
+| 91a07cc7 float32 annotation streams | not ported | depends on the numpy trace serializer from 00f3e395 |
+| 1bdf9d66 GPU metric accumulation | not ported | upstream gain is 0.4% at 100M tokens per step; this preset trains about 2k; drops `/median` metrics |
+| b2ae73bf fused per-chunk cross-entropy | not applicable | SFT loss path with quack kernels on H100 |
+| 1882f7b9 orchestrator GC freeze | not ported | measured full-GC pauses total 0.63 s per run (9 collections, max 0.14 s) |
+
+The warmup runs the training forward and backward on three synthetic micro batches with a zero-weight loss after the startup broadcast, then clears gradients. It cuts total forward/backward time from 3.29-3.56 s to 2.71-2.85 s per run. Whole-run wall time does not follow: two guarded A-B-B-A blocks give control 54.7/48.8/49.3/49.8 s and warmup 51.6/50.9/51.4/49.9 s, medians 49.57 versus 51.12 s (+3.1%), and neither block has both candidates below both controls. On one GPU the 1.6 s warmup competes with the first rollouts instead of overlapping idle time. Rejected; the code is not merged.
+
+The GC probe records per-process collection pauses through `gc.callbacks` in one run. Full collections total 0.626 s in the orchestrator, 1.280 s in the trainer and 1.133 s in inference over a run of about 50 s. Upstream's freezes needed about 12k episodes in flight; this preset keeps 4-8. The trainer's step itself is about 0.5 s of weight broadcast and 0.2 s of forward/backward after step 1, so weight publication, not any upstream change above, is the remaining per-step trainer cost. Evidence: `outputs/upstream-speedups-20261128/`.
