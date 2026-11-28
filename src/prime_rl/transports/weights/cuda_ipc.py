@@ -18,6 +18,7 @@ from prime_rl.utils.weights import _validate_streaming_llama, resolve_fqn, resol
 
 MAX_IPC_BYTES = 64_000_000
 IPC_META = ".cuda_ipc.json"
+BUCKET_ALIGN = 128
 
 
 def _check_allocator() -> None:
@@ -73,6 +74,15 @@ class CUDAIPCWeightSender(WeightSender):
                     and candidate.lm_head.weight is candidate.model.embed_tokens.weight
                 )
                 count = 0
+                entries: list[tuple[str, int, torch.Size]] = []
+                used = 0
+
+                def send_bucket() -> None:
+                    torch.cuda.synchronize(slab.device)
+                    connection.send(("bucket", count - len(entries), entries, slab[:used]))
+                    if _receive(connection, deadline) != ("ack", count):
+                        raise RuntimeError(f"receiver failed to acknowledge CUDA IPC bucket ending at tensor {count}")
+
                 for key, value in state_dict.items():
                     name = resolve_fqn(model, key)
                     if tied and name == "lm_head.weight":
@@ -84,16 +94,19 @@ class CUDAIPCWeightSender(WeightSender):
                         value = value.to(torch.bfloat16).full_tensor()
                     elif value.dtype != torch.bfloat16:
                         raise ValueError(f"cuda_ipc requires BF16 non-DTensor tensors, got {value.dtype} for {name}")
-                    if value.numel() * value.element_size() > MAX_IPC_BYTES:
+                    if value.numel() > slab.numel():
                         raise ValueError(f"tensor {name} exceeds the {MAX_IPC_BYTES}-byte CUDA IPC slab")
-                    view = slab[: value.numel()].view(value.shape)
-                    view.copy_(value)
-                    torch.cuda.synchronize(slab.device)
-                    connection.send((count, name, view))
-                    if _receive(connection, deadline) != ("ack", count):
-                        raise RuntimeError(f"receiver failed to acknowledge CUDA IPC tensor {count}")
+                    offset = -(-used // BUCKET_ALIGN) * BUCKET_ALIGN
+                    if offset + value.numel() > slab.numel():
+                        send_bucket()
+                        entries, used, offset = [], 0, 0
+                    slab[offset : offset + value.numel()].view(value.shape).copy_(value)
+                    entries.append((name, offset, value.shape))
+                    used = offset + value.numel()
                     count += 1
-                    del value, view
+                    del value
+                if entries:
+                    send_bucket()
                 connection.send(("finish", count))
                 completion = _receive(connection, deadline)
                 if completion != ("complete", count):
