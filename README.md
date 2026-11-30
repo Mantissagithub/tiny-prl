@@ -3,7 +3,7 @@
 I'm making RL training work on my **RTX 4060 laptop: 8 GiB VRAM and about
 15 GiB RAM**. This is my work-in-progress fork of
 [Prime-RL](https://github.com/PrimeIntellect-ai/prime-rl), mostly built with
-Codex coding agents.
+Codex!
 
 The stack is **PyTorch/FSDP2 for training, vLLM for inference, and Verifiers for
 environments and rewards**. My separate
