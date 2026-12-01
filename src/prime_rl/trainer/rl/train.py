@@ -573,6 +573,9 @@ def train(config: TrainerConfig):
                 sampler_support_complete=sampler_support_complete.squeeze(0).split(sequence_lengths)
                 if sampler_support_complete is not None
                 else None,
+                trainer_entropy=out["entropy"].detach().squeeze(0).split(sequence_lengths)
+                if config.loss.type == "custom"
+                else None,
             )
 
             if reference is not None:

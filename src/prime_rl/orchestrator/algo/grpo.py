@@ -62,6 +62,8 @@ class GRPOAlgorithm(Algorithm):
         self.action_bonus_reward = config.action_bonus_reward
         self.advantage_fn = import_object(config.advantage_fn) if config.advantage_fn else default_advantages
         self.reward_weights_fn = import_object(config.reward_weights_fn) if config.reward_weights_fn else None
+        self.group_reward_fn = import_object(config.group_reward_fn) if config.group_reward_fn else None
+        self.token_advantages_fn = import_object(config.token_advantages_fn) if config.token_advantages_fn else None
 
     def prepare_episode(self, episode: vf.Episode, dispatch_step: int) -> None:
         if self.reward_weights_fn is None:
@@ -88,6 +90,10 @@ class GRPOAlgorithm(Algorithm):
                 )
                 for trace in traces
             ]
+        if self.group_reward_fn is not None:
+            episode_rewards = self.group_reward_fn(traces, episode_rewards)
+            if len(episode_rewards) != len(traces) or not all(map(isfinite, episode_rewards)):
+                raise ValueError("group_reward_fn must return one finite scalar per trainable trace")
         rewards = torch.tensor(episode_rewards, dtype=torch.float32)
         length_penalty = self.length_penalty
         if length_penalty is None:
@@ -110,7 +116,12 @@ class GRPOAlgorithm(Algorithm):
         advantages = torch.as_tensor(self.advantage_fn(shaped_rewards, lengths), dtype=rewards.dtype)
         if advantages.shape != rewards.shape or not torch.isfinite(advantages).all():
             raise ValueError("advantage_fn must return one finite scalar per trainable trace")
-        for trace, advantage in zip(traces, advantages.tolist(), strict=True):
+        token_advantages = advantages.tolist()
+        if self.token_advantages_fn is not None:
+            token_advantages = self.token_advantages_fn(traces, token_advantages)
+            if not all(isfinite(value) for values in token_advantages for value in values):
+                raise ValueError("token_advantages_fn must return finite sampled-token advantages")
+        for trace, advantage in zip(traces, token_advantages, strict=True):
             assign_advantages(trace, advantage)
         if self.action_bonus_reward is not None:
             assign_action_bonus(traces, self.action_bonus_reward)

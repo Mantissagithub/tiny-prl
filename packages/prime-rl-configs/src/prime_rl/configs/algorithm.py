@@ -212,6 +212,12 @@ class GRPOAlgoConfig(BaseAlgoConfig):
     reward_weights_fn: str | None = None
     """Optional import path for a callable mapping a rollout's dispatch step to named reward weights."""
 
+    group_reward_fn: str | None = None
+    """Optional callable import path. Receives the trainable traces and their scalar rewards in group order. Returns the scalar rewards to center."""
+
+    token_advantages_fn: str | None = None
+    """Optional callable import path. Receives the trainable traces and their scalar advantages in group order. Returns one compact sampled-token advantage list per trace."""
+
     length_penalty: LengthPenaltyConfig | None = None
     """Linear length penalty subtracted from each reward before the GRPO baseline (see ``LinearLengthPenaltyConfig``): a ``pass_rate``-scaled sum of output-token, input-token, and turns terms, each normalized by the group's own max for that quantity. None disables it."""
 

@@ -98,6 +98,67 @@ Discovery passed with yellow scores of 0.362 and 0.564. Placement passed with gr
 
 The frozen starting model scored 1/80 pass@1 and 1/20 pass@4. Step 100 scored 3/80 and 2/20, compared with 1/80 and 1/20 in the time-based halving arm. Step 120 peaked at 4/80 and 3/20. Step 130 returned to 3/80 and 2/20. All eight checkpoints scored 0/80 on fixed singleton boards. Steps 40 through 130 produced zero repeats in the evaluated full games. This was one training run.
 
+## Never Give Up exploration pilot
+
+The offline audit replayed 1,040 shipped rollouts from the gated run. In zero-solve groups, normalized information gain varied in 319 of 695 same-board comparisons. Discounting the gain by prior visits to the resulting candidate set raised that to 327. The existing reward already varied in all 242 zero-solve groups.
+
+Three 60-update runs started from the same SmolLM2-135M-Instruct weights. All used full games, the fixed 156-word decoder vocabulary, 74 training secrets, 20 disjoint development secrets, and reference KL at 0.01. In complete zero-solve groups, the two exploration arms used 85% existing reward and 15% exploration bonus. The novelty arm discounted each gain by the square root of one plus the number of visits from previous groups. The shared reward schedule switched from discovery to placement after update 30.
+
+| Arm | Recorded episodes | Training solves per 480 shipped | Mixed solve groups | Shipped rollouts through first mixed update | Full-game wins | Words solved in four | Fixed singleton hits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 561 | 6 | 6 | 96 | 3/80 | 2/20 | 0/80 |
+| Information gain | 517 | 7 | 7 | 304 | 3/80 | 2/20 | 1/80 |
+| Novelty-weighted gain | 517 | 7 | 6 | 88 | 3/80 | 2/20 | 0/80 |
+
+Novelty reproduced all three control wins with the same guesses. Information gain and novelty reached one remaining candidate in 285 and 271 training rollouts, compared with 253 for control. Each arm ran once. The novelty discount also reduced the average bonus magnitude. The pilot gives no evidence that novelty improved held-out solving. Scripts, model fingerprints, and raw results are in `outputs/wordle-ngu/`.
+
+## Turn-decayed solve credit
+
+Keep IPO and the control reward. Separate the centered solve advantage from the letter-shaping advantage and multiply the solve part by `0.9 ** (T - t)` on guess `t` of `T`. Replaying the control verified that this changed 91 of 2,406 sampled turns across the six groups with solve contrast. Final-guess credit kept its original value. This pilot isolates turn decay from S-trace's successor importance ratios and entropy selection.
+
+| Arm | Training solves per 480 shipped | First mixed solve update | Full-game wins | Words solved in four | Fixed singleton hits | Repeated guesses in eval |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Archived control, step 60 | 6 | 12 | 3/80 | 2/20 | 0/80 | 0 |
+| Turn decay, step 60 | 5 | 7 | 1/80 | 1/20 | 0/80 | 18 |
+
+Both arms started from the same 135M-Instruct weights and used the same 74 training secrets and 20 disjoint development secrets. The decay arm's one win reproduced a control win with the same guesses. This single-run comparison gives no reason to prefer turn decay. Logs and evaluation traces are in `outputs/wordle-turn-credit/`.
+
+## Successor eligibility traces with PPO
+
+Use S-trace's successor importance ratios and entropy selection inside each trainer sample. Both arms use the same clipped PPO forward objective. In the trace arm, an unclipped successor sends additional gradient to earlier sampled tokens in the top 20% by entropy, decayed by 0.9 per sampled-token step. The analytic check recovered gradient on a token whose direct update PPO clipped. Disabling decay reproduced PPO gradients exactly. In the archived 480 games, 987 of 1,926 adjacent guess pairs shared a trainer sample and could pass successor credit across the guess boundary.
+
+| Arm | Training solves per 480 shipped | First mixed solve update | Full-game wins | Words solved in four | Fixed singleton hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PPO, step 60 | 4 | 7 | 1/80 | 1/20 | 0/80 |
+| Successor traces, step 60 | 8 | 15 | 2/80 | 1/20 | 0/80 |
+
+Both runs start from the same 135M-Instruct weights and use the same reward schedule, sampling, and reference KL. The trace arm recovered clipped-token credit in 30 of 60 updates. It reused PPO's winning sequence and added a second win on the same word. The trace arm recorded 573 episodes and 38,686 output tokens versus 529 and 36,532 with PPO. This is one run per arm. The extra training solves and held-out win came with no improvement in distinct words solved or singleton accuracy. Outputs and reproducible scripts are in `outputs/wordle-s-trace/`.
+
+## Three-symbol code game
+
+Test binary-reward GRPO on full games with a three-letter code over A–D, four guesses, and exact-position feedback. All 64 codes are always legal. Hold out 16 secrets and train on 48, balanced by letter at each position. The frozen 135M-Instruct model solved 7/192 training preflight games across five mixed groups. The verifier confirmed every code can be identified within four guesses.
+
+| Model | Held-out full-game wins | Distinct held-out secrets solved | Both sides of clue-swap pair correct | Repeated guesses | Guesses from the training secret set |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Frozen 135M-Instruct | 4/64 | 3/16 | 0/32 | 75 | 136/245 |
+| GRPO step 60 | 1/64 | 1/16 | 0/32 | 48 | 240/256 |
+| GRPO step 120 | 1/64 | 1/16 | 0/32 | 41 | 240/256 |
+
+Training collected 6,194 scored games and shipped 960 rollouts from 240 groups with both outcomes. Solve rates among all sampled games rose from 75/1,944 in updates 1–30 to 79/1,332 in updates 91–120. Held-out guesses consistent with the visible clues rose from 8/181 at base to 18/192 at step 120. The policy repeated less and concentrated guesses on training secrets. Every checkpoint still missed at least one side of every paired clue test. One run, with no change to the word or board inputs based on the hidden answer. Results and scripts are in `outputs/wordle-code-game/`.
+
+## Uniform secrets in the three-symbol game
+
+Draw independently from all 64 secrets per rollout group with seed 0. The starting weights, game, binary reward, decoding and 120-update training budget match the fixed-split run. At a common budget of 5,070 sampled games, uniform sampling yielded 300 solves versus 249 from the fixed split. Both runs shipped 960 rollouts from 240 mixed groups. The evaluation audit checked both arms' training histories and kept 32 original pairs plus 128 new singleton pairs that differ by one mark.
+
+| Model | Wins across all 64 codes | Wins on the former held-out 16 | Both correct, original pairs | Both correct, one-mark pairs | Former training codes among guesses on the former held-out 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Frozen 135M-Instruct | 11/256 | 4/64 | 0/32 | 0/128 | 136/245 |
+| Fixed split, step 120 | 15/256 | 1/64 | 0/32 | 0/128 | 240/256 |
+| Uniform, step 60 | 13/256 | 2/64 | 0/32 | 1/128 | 237/254 |
+| Uniform, step 120 | 14/256 | 3/64 | 0/32 | 0/128 | 184/247 |
+
+At step 60, the model chose AAC and AAD on the two versions of a board with guesses DCB, CAA, and ABD. The last feedback row changed from GXX to GXG. Step 120 missed the pair. Uniform sampling reduced the final policy's preference for the former training codes without producing a sustained gain in paired clue accuracy. Evaluation holds out histories. Uniform training includes every secret. This is one run per training condition. Results and scripts are in `outputs/wordle-code-game-uniform/`.
+
 ## Next decision
 
 Measure **single-row feedback computation** first. Give the model a legal guess and a proposed secret, and ask it to produce the five exact TextArena color marks. This tests whether the model can apply the letter and position rules before it has to combine clues, choose a word, or play a full game.
