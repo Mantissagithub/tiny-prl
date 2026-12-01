@@ -159,6 +159,19 @@ Draw independently from all 64 secrets per rollout group with seed 0. The starti
 
 At step 60, the model chose AAC and AAD on the two versions of a board with guesses DCB, CAA, and ABD. The last feedback row changed from GXX to GXG. Step 120 missed the pair. Uniform sampling reduced the final policy's preference for the former training codes without producing a sustained gain in paired clue accuracy. Evaluation holds out histories. Uniform training includes every secret. This is one run per training condition. Results and scripts are in `outputs/wordle-code-game-uniform/`.
 
+## Turn-level TD(lambda) with binary reward
+
+Warm-start a CPU logistic critic on the 5,070 archived uniform-secret games. It predicts eventual solve probability from visible position masks, guesses left, candidate counts and repeat history. On 254 separate groups, the board critic scored 0.03292 Brier and 0.14293 log loss versus 0.03301 and 0.14435 for guesses left alone. Train the same actor for 120 updates with binary reward and the previous IPO loss. Compute one TD residual per guess, set terminal value to zero, and use GAE with gamma 1 and lambda 0.8. Update the critic after assigning each group's actor advantages.
+
+| Model | Full-game wins | Distinct codes solved | Clue-compatible post-feedback guesses | Original clue pairs | One-mark pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Frozen 135M-Instruct | 11/256 | 8/64 | 35/746 | 0/32 | 0/128 |
+| Binary GRPO, uniform, step 120 | 14/256 | 10/64 | 38/745 | 0/32 | 0/128 |
+| TD, step 60 | 10/256 | 10/64 | 59/753 | 0/32 | 0/128 |
+| TD, step 120 | 12/256 | 7/64 | 52/746 | 0/32 | 0/128 |
+
+Both arms shipped 960 rollouts. TD shipped 203 all-loss groups and used 965 new sampled games versus 5,070 for binary GRPO. Among the first 965 online games, TD solved 44 and GRPO solved 46. The TD arm also used the archive to initialize its critic. Across shipped TD turns, 12.2% of nonterminal residuals and 2.8% of final advantages were positive. TD supplied denser updates and raised clue compatibility, with no gain in the paired test. All 160 pairs were absent from the recorded training histories. This was one run. Logs and evaluations are in `outputs/wordle-code-game-td/`.
+
 ## Next decision
 
 Measure **single-row feedback computation** first. Give the model a legal guess and a proposed secret, and ask it to produce the five exact TextArena color marks. This tests whether the model can apply the letter and position rules before it has to combine clues, choose a word, or play a full game.
