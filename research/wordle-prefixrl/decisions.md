@@ -172,12 +172,37 @@ Warm-start a CPU logistic critic on the 5,070 archived uniform-secret games. It 
 
 Both arms shipped 960 rollouts. TD shipped 203 all-loss groups and used 965 new sampled games versus 5,070 for binary GRPO. Among the first 965 online games, TD solved 44 and GRPO solved 46. The TD arm also used the archive to initialize its critic. Across shipped TD turns, 12.2% of nonterminal residuals and 2.8% of final advantages were positive. TD supplied denser updates and raised clue compatibility, with no gain in the paired test. All 160 pairs were absent from the recorded training histories. This was one run. Logs and evaluations are in `outputs/wordle-code-game-td/`.
 
+## GBNF structured-scratchpad pure RL in the three-symbol game
+
+Test pure GRPO (zero SFT, zero distillation) from frozen SmolLM2-135M-Instruct on the same 48-train / 16-held-out split and 32 held-out clue-swap pairs, replacing direct three-letter output with inline feedback (`1:A=G 2:B=X 3:C=X`) and a grammar-constrained scratchpad tracking allowed letters per position (`P1`, `P2`, `P3`). All non-win rewards are computed strictly from visible board history and the model's own tokens.
+
+- **v1 (`wordle-code-game-gbnf-rl`)**: full 4-turn games, grammar `P1: <set> | P2: <set> | P3: <set> -> L1 L2 L3`, rewards `strict_win` (1.0) + `state_jaccard` (0.45) + `clue_fit` (0.35), 120 GRPO updates (`batch_size=8`, `group_size=4`, `lr=9.09e-6`, `kl=0.01`).
+- **v2 (`wordle-code-game-gbnf-rl-v2`)**: same setup plus gated `self_consistency` (`turn_jaccard * self_ok`, weight 0.30) and `repeat_penalty` (-0.40).
+- **v3 (`wordle-code-game-gbnf-rl-v3`)**: inline guess per position (`P1: <set> -> <L1> | P2: <set> -> <L2> | P3: <set> -> <L3>`), single-turn rollouts from random 1–3 turn boards on the 48 training codes, 120 updates (`batch_size=16`, `group_size=8`, `lr=1e-5`, `kl=0.01`), adding `state_exact` (0.40) and `exact_solve` (0.60).
+- **v4 (`wordle-code-game-gbnf-rl-v4`)**: two-stage continuation from `v3 step-120` (`lr=6e-6`, `kl=0.01`): Stage 1 runs 120 single-turn updates adding `n_prior=0` (turn 1); Stage 2 runs 120 full 4-turn chat updates from `stage1-step-120`.
+
+| Model | Held-out wins (64) | Repeats | State Jaccard | Self-consistency (pairs) | Paired boards exact (64) | Exact `P1/P2/P3` (64) | Paired hits (32) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No-scratchpad GRPO, step 120 | 1/64 | 41 | — | — | 0/64 | — | 0/32 |
+| GBNF v1, frozen base | 1/64 | 91 | 0.421 | — | 1/64 | 3/64 | 0/32 |
+| GBNF v1, step 120 | 4/64 | 28 | 0.408 | — | 1/64 | 1/64 | 0/32 |
+| GBNF v2, step 120 | 3/64 | 19 | 0.460 | 67.7% | 2/64 | 1/64 | 0/32 |
+| GBNF v3, frozen base | 1/64 | 167 | 0.387 | 84.4% | 0/64 | 0/64 | 0/32 |
+| GBNF v3, step 40 | 2/64 | 65 | 0.259 | 95.3% | 4/64 | 4/64 | 0/32 |
+| GBNF v3, step 80 | 1/64 | 142 | 0.278 | 96.4% | 7/64 | 5/64 | 1/32 |
+| GBNF v3, step 120 | 2/64 | 138 | 0.267 | 99.0% | 28/64 | 17/64 | 5/32 |
+| v4 Stage 1, step 120 | 4/64 | 165 | 0.738 | 99.5% | 25/64 | 14/64 | 4/32 |
+| v4 Stage 2, step 60 (chat) | 2/64 | 20 | 0.598 | 97.9% | 27/64 | 17/64 | 6/32 |
+| v4 Stage 2, step 120 (chat) | 2/64 | 36 | 0.617 | 97.9% | 24/64 | 15/64 | 5/32 |
+
+Inline GBNF (`P_i: <set> -> <L_i>`) plus single-turn GRPO broke the 0/32 clue-swap ceiling with pure RL alone, reaching 6/32 paired hits, 28/64 exact held-out singleton boards, 17/64 exact `P1/P2/P3` states, 99.5% self-consistency, and 32/32 clue-swap sensitivity. In full 4-turn games, however, adding `n_prior=0` created a reward-hacking local optimum: the model copied turn 1's `A B C D` forward on turns 2–4 (which still earned 0.75 `state_jaccard` after an `X` and 1.0 `self_consistency`), keeping full-game wins at 2–4/64. Scripts and logs are in `outputs/wordle-code-game-gbnf-rl*/`.
+
 ## Next decision
 
-Measure **single-row feedback computation** first. Give the model a legal guess and a proposed secret, and ask it to produce the five exact TextArena color marks. This tests whether the model can apply the letter and position rules before it has to combine clues, choose a word, or play a full game.
+Break the `A B C D` copy local optimum in full-game pure RL before porting inline GBNF scratchpads to five-letter Wordle.
 
-1. Evaluate the pretrained base and the existing clue checker on held-out guess–secret pairs. Balance the evaluated mark positions and include repeated-letter cases separately. Add matched examples where a letter change switches a known color. Report exact five-mark accuracy and accuracy on both sides of the matched change.
-2. If the baseline is weak, run one supervised pilot with balanced single-row labels from the TextArena verifier. Compare against the frozen baseline on the same pairs and repeat cases.
-3. Move to multi-row consistency only after the single-row pilot improves both metrics. Balance where the first contradiction occurs across the available rows. Recheck board-only next-guess accuracy across distinct held-out words before spending another budget on GRPO.
+1. Remove `state_jaccard` on turns > 1 in Stage 2 (score only `state_exact`, or penalize keeping `A B C D` after feedback) so copying the turn-1 set forward scores 0 instead of 0.75.
+2. Verify that held-out full-game wins and clue-consistent post-feedback moves climb alongside the 6/32 paired clue-swap gain on the 16 held-out codes.
+3. Once full-game pure RL reliably shrinks `P1/P2/P3` from turn 2 onward, port the inline GBNF scratchpad pattern to five-letter Wordle.
 
 [Existing checked-in experiment history](README.md) · [Verified PrefixRL dataset](https://huggingface.co/datasets/Pradheep1647/wordle-prefixrl-dsv4.1flash)
