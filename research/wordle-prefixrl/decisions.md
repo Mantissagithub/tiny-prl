@@ -182,6 +182,7 @@ Test pure GRPO (zero SFT, zero distillation) from frozen SmolLM2-135M-Instruct o
 - **v4 (`wordle-code-game-gbnf-rl-v4`)**: two-stage continuation from `v3 step-120` (`lr=6e-6`, `kl=0.01`): Stage 1 runs 120 single-turn updates adding `n_prior=0` (turn 1); Stage 2 runs 120 full 4-turn chat updates from `stage1-step-120`.
 - **v5 (`wordle-code-game-gbnf-rl-v5`)**: 120 full 4-turn chat updates from `v4 stage2-step-60` (`lr=8e-6`, `kl=0.01`), dropping `state_jaccard` on turns > 1 in favor of exact-state reward (`state_exact=0.60`), `state_exact`-gated `self_consistency` (0.30), explicit `fullset_penalty` (-0.60) for keeping `A B C D` after feedback, `clue_fit` (0.40), `repeat_penalty` (-0.50), and `strict_win` (1.50).
 - **v6 (`wordle-code-game-gbnf-rl-v6`)**: 160 updates from `v4 stage2-step-60` (`lr=8e-6`, `kl=0.01`) mixing 50% full 4-turn chat games and 50% single-turn late-board chat turns (2–3 prior turns on the 48 training codes) with the v5 reward.
+- **v7 (`wordle-code-game-gbnf-rl-v7`)**: same 50/50 mixed setup and v5 reward, started from `v5 step-120` (`lr=6e-6`, `kl=0.01`, 160 updates).
 
 | Model | Held-out wins (64) | Repeats | State Jaccard | Self-consistency (pairs) | Paired boards exact (64) | Exact `P1/P2/P3` (64) | Paired hits (32) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -200,11 +201,25 @@ Test pure GRPO (zero SFT, zero distillation) from frozen SmolLM2-135M-Instruct o
 | v5, step 120 (chat) | 5/64 | 16 | — | 97.9% | 18/64 | 14/64 | 3/32 |
 | v6, step 80 (50/50 mixed) | 1/64 | 35 | — | 100.0% | 32/64 | 17/64 | 7/32 |
 | v6, step 160 (50/50 mixed) | 2/64 | 19 | — | 100.0% | 31/64 | 18/64 | 6/32 |
+| v7, step 80 (from v5) | 4/64 | 7 | — | 99.0% | 21/64 | 15/64 | 3/32 |
+| v7, step 160 (from v5) | 3/64 | 38 | — | 100.0% | 27/64 | 15/64 | 4/32 |
 
-Inline GBNF (`P_i: <set> -> <L_i>`) plus single-turn GRPO broke the 0/32 clue-swap ceiling with pure RL alone. In v4 full 4-turn games, adding `n_prior=0` created a reward-hacking local optimum where the model copied turn 1's `A B C D` forward on turns 2–4. In v5, replacing `state_jaccard` with `state_exact` plus `fullset_penalty` collapsed post-feedback `A B C D` usage from 75.5% at step 60 to 1.6% at step 120 and raised held-out full-game performance to 5/64 wins (3/16 distinct secrets), 16 repeats, and 28/186 (15.1%) clue-consistent post-feedback moves, while paired hits dipped from 6/32 to 3/32. In v6, 50/50 mixed training pushed held-out clue-swap performance to new highs — 7/32 paired hits, 32/64 (50.0%) exact singleton boards, 18/64 exact `P1/P2/P3` states, 100.0% self-consistency, and 32/32 clue-swap sensitivity — though its ~80 full-game updates from `v4 stage2-step-60` left post-feedback `A B C D` usage at 69.3%. Scripts and logs are in `outputs/wordle-code-game-gbnf-rl*/`.
+Inline GBNF (`P_i: <set> -> <L_i>`) plus single-turn GRPO broke the 0/32 clue-swap ceiling with pure RL alone. In v4 full 4-turn games, adding `n_prior=0` created a reward-hacking local optimum where the model copied turn 1's `A B C D` forward on turns 2–4. In v5, replacing `state_jaccard` with `state_exact` plus `fullset_penalty` collapsed post-feedback `A B C D` usage from 75.5% at step 60 to 1.6% at step 120 and raised held-out full-game performance to 5/64 wins (3/16 distinct secrets), 16 repeats, and 28/186 (15.1%) clue-consistent post-feedback moves, while paired hits dipped from 6/32 to 3/32. In v6, 50/50 mixed training pushed held-out clue-swap performance to 7/32 paired hits, 32/64 (50.0%) exact singleton boards, 18/64 exact `P1/P2/P3` states, and 100.0% self-consistency, though post-feedback `A B C D` usage remained 69.3%. Starting the same 50/50 mix from `v5 step-120` in v7 kept post-feedback `A B C D` at 0.0%, reached 7 repeats and 7.3% live full-game exact state at step 80, and recovered paired boards exact from 18/64 to 27/64 (4/32 paired hits) by step 160. Scripts and logs are in `outputs/wordle-code-game-gbnf-rl*/`.
+
+## Five-letter Wordle GBNF pure-RL pilot
+
+Port the 50/50 mixed inline-feedback + GBNF scratchpad pure-RL setup to the 156-word TextArena Wordle pool (74 train / 20 dev secrets, zero SFT/distillation). Use inline feedback (`1:c=G 2:r=X 3:a=Y 4:t=X 5:e=G`), grammar `G: <5 slots> | Y: <yellows> | <guess>[word]</guess>`, and verifiable rewards `strict_win` (1.50), `green_exact` (0.45), `yellow_jaccard` (0.25), `self_consistency` (0.30), `clue_fit` (0.45), and `repeat_penalty` (-0.50). Train frozen SmolLM2-135M-Instruct for 160 GRPO updates (`batch_size=8`, `group_size=4`, `lr=1e-5`, `kl=0.01`). Evaluate on 80 dev full games (4 seeds per secret) and 80 held-out dev singleton boards.
+
+| Model | Dev Pass@1 (80) | Dev Pass@4 (20) | Repeats | Clue-consistent moves | Game green-slot exact | Singleton yellow exact (80) | Singleton hits (80) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Frozen base (GBNF) | 1/80 | 1/20 | 340 | 0/395 | 24.9% | 17/80 | 0/80 |
+| Step 80 (pure RL) | 1/80 | 1/20 | 5 | 7/400 | 73.3% | 20/80 | 0/80 |
+| Step 160 (pure RL) | 1/80 | 1/20 | 10 | 7/398 | 73.4% | 25/80 | 0/80 |
+
+Pure RL cut repeats from 340 to 5–10, raised green-slot tracking from 24.9% to 73.4%, and raised singleton yellow accuracy from 17/80 to 25/80, while singleton hits stayed at 0/80. Inspection of held-out traces showed that even when `G:` and `Y:` were 100% exact (e.g., `G: _ _ _ n t | Y: none | <guess>[right]</guess>`), emitting `<guess>[word]</guess>` as an opaque single BPE token prevented the 135M model from copying its own character-level `G:` slots into the guess. Scripts and logs are in `outputs/wordle-5letter-gbnf-rl/`.
 
 ## Next decision
 
-Run the 50/50 mixed pure-RL setup from `v5 step-120` (already at 1.6% post-feedback `A B C D`) or exclude `"A B C D"` from the GBNF `set` rule on turns > 1 (zero secret leakage, since every position has received `G` or `X` after turn 1) so full-game wins and paired clue-swap hits improve together, then port the inline GBNF scratchpad pattern to five-letter Wordle.
+Replace opaque BPE words in the 5-letter Wordle GBNF grammar with **spaced-character words** (`<guess>[s t e e l]</guess>`, constrained to the exact same static 156-word pool) so the 135M policy can copy known letters directly from `G:` slot-by-slot under pure RL, and re-evaluate on the 80 dev games and 80 held-out dev singleton boards.
 
 [Existing checked-in experiment history](README.md) · [Verified PrefixRL dataset](https://huggingface.co/datasets/Pradheep1647/wordle-prefixrl-dsv4.1flash)
