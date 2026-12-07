@@ -180,6 +180,7 @@ Test pure GRPO (zero SFT, zero distillation) from frozen SmolLM2-135M-Instruct o
 - **v2 (`wordle-code-game-gbnf-rl-v2`)**: same setup plus gated `self_consistency` (`turn_jaccard * self_ok`, weight 0.30) and `repeat_penalty` (-0.40).
 - **v3 (`wordle-code-game-gbnf-rl-v3`)**: inline guess per position (`P1: <set> -> <L1> | P2: <set> -> <L2> | P3: <set> -> <L3>`), single-turn rollouts from random 1–3 turn boards on the 48 training codes, 120 updates (`batch_size=16`, `group_size=8`, `lr=1e-5`, `kl=0.01`), adding `state_exact` (0.40) and `exact_solve` (0.60).
 - **v4 (`wordle-code-game-gbnf-rl-v4`)**: two-stage continuation from `v3 step-120` (`lr=6e-6`, `kl=0.01`): Stage 1 runs 120 single-turn updates adding `n_prior=0` (turn 1); Stage 2 runs 120 full 4-turn chat updates from `stage1-step-120`.
+- **v5 (`wordle-code-game-gbnf-rl-v5`)**: 120 full 4-turn chat updates from `v4 stage2-step-60` (`lr=8e-6`, `kl=0.01`), dropping `state_jaccard` on turns > 1 in favor of exact-state reward (`state_exact=0.60`), `state_exact`-gated `self_consistency` (0.30), explicit `fullset_penalty` (-0.60) for keeping `A B C D` after feedback, `clue_fit` (0.40), `repeat_penalty` (-0.50), and `strict_win` (1.50).
 
 | Model | Held-out wins (64) | Repeats | State Jaccard | Self-consistency (pairs) | Paired boards exact (64) | Exact `P1/P2/P3` (64) | Paired hits (32) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -194,15 +195,16 @@ Test pure GRPO (zero SFT, zero distillation) from frozen SmolLM2-135M-Instruct o
 | v4 Stage 1, step 120 | 4/64 | 165 | 0.738 | 99.5% | 25/64 | 14/64 | 4/32 |
 | v4 Stage 2, step 60 (chat) | 2/64 | 20 | 0.598 | 97.9% | 27/64 | 17/64 | 6/32 |
 | v4 Stage 2, step 120 (chat) | 2/64 | 36 | 0.617 | 97.9% | 24/64 | 15/64 | 5/32 |
+| v5, step 60 (chat) | 1/64 | 38 | — | 99.0% | 26/64 | 16/64 | 6/32 |
+| v5, step 120 (chat) | 5/64 | 16 | — | 97.9% | 18/64 | 14/64 | 3/32 |
 
-Inline GBNF (`P_i: <set> -> <L_i>`) plus single-turn GRPO broke the 0/32 clue-swap ceiling with pure RL alone, reaching 6/32 paired hits, 28/64 exact held-out singleton boards, 17/64 exact `P1/P2/P3` states, 99.5% self-consistency, and 32/32 clue-swap sensitivity. In full 4-turn games, however, adding `n_prior=0` created a reward-hacking local optimum: the model copied turn 1's `A B C D` forward on turns 2–4 (which still earned 0.75 `state_jaccard` after an `X` and 1.0 `self_consistency`), keeping full-game wins at 2–4/64. Scripts and logs are in `outputs/wordle-code-game-gbnf-rl*/`.
+Inline GBNF (`P_i: <set> -> <L_i>`) plus single-turn GRPO broke the 0/32 clue-swap ceiling with pure RL alone, reaching 6/32 paired hits, 28/64 exact held-out singleton boards, 17/64 exact `P1/P2/P3` states, 99.5% self-consistency, and 32/32 clue-swap sensitivity. In v4 full 4-turn games, adding `n_prior=0` created a reward-hacking local optimum where the model copied turn 1's `A B C D` forward on turns 2–4 (earning 0.75 `state_jaccard` after an `X` and 1.0 `self_consistency`). In v5, replacing `state_jaccard` with `state_exact` plus `fullset_penalty` collapsed post-feedback `A B C D` usage from 75.5% at step 60 to 1.6% at step 120 and raised held-out full-game performance to 5/64 wins (3/16 distinct secrets), 16 repeats, and 28/186 (15.1%) clue-consistent post-feedback moves, while paired hits dipped from 6/32 to 3/32 without single-turn late-board replay. Scripts and logs are in `outputs/wordle-code-game-gbnf-rl*/`.
 
 ## Next decision
 
-Break the `A B C D` copy local optimum in full-game pure RL before porting inline GBNF scratchpads to five-letter Wordle.
+Mix **50% single-turn late-board narrowing + 50% full 4-turn games** in one pure-RL GRPO run (keeping v5's `state_exact` + `fullset_penalty` reward) so full-game wins and paired clue-swap accuracy improve together without forgetting either regime.
 
-1. Remove `state_jaccard` on turns > 1 in Stage 2 (score only `state_exact`, or penalize keeping `A B C D` after feedback) so copying the turn-1 set forward scores 0 instead of 0.75.
-2. Verify that held-out full-game wins and clue-consistent post-feedback moves climb alongside the 6/32 paired clue-swap gain on the 16 held-out codes.
-3. Once full-game pure RL reliably shrinks `P1/P2/P3` from turn 2 onward, port the inline GBNF scratchpad pattern to five-letter Wordle.
+1. Run a 50/50 mixed pure-RL GRPO arm from `v4 stage2-step-60` (or `v5 step-120`) and check that both held-out full-game wins (>5/64) and paired hits (>6/32) rise together.
+2. Once full-game pure RL reliably shrinks `P1/P2/P3` and maintains paired clue accuracy on the three-symbol code game, port the inline GBNF scratchpad pattern to five-letter Wordle.
 
 [Existing checked-in experiment history](README.md) · [Verified PrefixRL dataset](https://huggingface.co/datasets/Pradheep1647/wordle-prefixrl-dsv4.1flash)
