@@ -206,20 +206,28 @@ Test pure GRPO (zero SFT, zero distillation) from frozen SmolLM2-135M-Instruct o
 
 Inline GBNF (`P_i: <set> -> <L_i>`) plus single-turn GRPO broke the 0/32 clue-swap ceiling with pure RL alone. In v4 full 4-turn games, adding `n_prior=0` created a reward-hacking local optimum where the model copied turn 1's `A B C D` forward on turns 2–4. In v5, replacing `state_jaccard` with `state_exact` plus `fullset_penalty` collapsed post-feedback `A B C D` usage from 75.5% at step 60 to 1.6% at step 120 and raised held-out full-game performance to 5/64 wins (3/16 distinct secrets), 16 repeats, and 28/186 (15.1%) clue-consistent post-feedback moves, while paired hits dipped from 6/32 to 3/32. In v6, 50/50 mixed training pushed held-out clue-swap performance to 7/32 paired hits, 32/64 (50.0%) exact singleton boards, 18/64 exact `P1/P2/P3` states, and 100.0% self-consistency, though post-feedback `A B C D` usage remained 69.3%. Starting the same 50/50 mix from `v5 step-120` in v7 kept post-feedback `A B C D` at 0.0%, reached 7 repeats and 7.3% live full-game exact state at step 80, and recovered paired boards exact from 18/64 to 27/64 (4/32 paired hits) by step 160. Scripts and logs are in `outputs/wordle-code-game-gbnf-rl*/`.
 
-## Five-letter Wordle GBNF pure-RL pilot
+## Five-letter Wordle GBNF pure-RL pilots
 
-Port the 50/50 mixed inline-feedback + GBNF scratchpad pure-RL setup to the 156-word TextArena Wordle pool (74 train / 20 dev secrets, zero SFT/distillation). Use inline feedback (`1:c=G 2:r=X 3:a=Y 4:t=X 5:e=G`), grammar `G: <5 slots> | Y: <yellows> | <guess>[word]</guess>`, and verifiable rewards `strict_win` (1.50), `green_exact` (0.45), `yellow_jaccard` (0.25), `self_consistency` (0.30), `clue_fit` (0.45), and `repeat_penalty` (-0.50). Train frozen SmolLM2-135M-Instruct for 160 GRPO updates (`batch_size=8`, `group_size=4`, `lr=1e-5`, `kl=0.01`). Evaluate on 80 dev full games (4 seeds per secret) and 80 held-out dev singleton boards.
+Port the 50/50 mixed inline-feedback + GBNF scratchpad pure-RL setup to the 156-word TextArena Wordle pool (74 train / 20 dev secrets, zero SFT/distillation). All runs use inline feedback (`1:c=G 2:r=X 3:a=Y 4:t=X 5:e=G`), verifiable state/clue/win rewards, `batch_size=8`, `group_size=4`, and `kl=0.01`, evaluated on 80 dev full games (4 seeds per secret) and 80 held-out dev singleton boards.
 
-| Model | Dev Pass@1 (80) | Dev Pass@4 (20) | Repeats | Clue-consistent moves | Game green-slot exact | Singleton yellow exact (80) | Singleton hits (80) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Frozen base (GBNF) | 1/80 | 1/20 | 340 | 0/395 | 24.9% | 17/80 | 0/80 |
-| Step 80 (pure RL) | 1/80 | 1/20 | 5 | 7/400 | 73.3% | 20/80 | 0/80 |
-| Step 160 (pure RL) | 1/80 | 1/20 | 10 | 7/398 | 73.4% | 25/80 | 0/80 |
+- **BPE GBNF (`wordle-5letter-gbnf-rl`)**: `G: <5 slots> | Y: <yellows> | <guess>[word]</guess>` with single-token BPE words, 160 updates (`lr=1e-5`).
+- **Spaced GBNF v1 (`wordle-5letter-spaced-gbnf-rl`)**: `<guess>[s t e e l]</guess>` spelled letter-by-letter over the same static 156-word pool, 200 updates from frozen base (`lr=1e-5`).
+- **Spaced GBNF v2 (`wordle-5letter-spaced-gbnf-rl-v2`)**: 160 updates from `spaced v1 step-100` (`lr=8e-6`), replacing slot-accuracy `green_exact` with `green_f1` (0.60) and gating `self_consistency` (0.40) by `green_f1` so writing `G: _ _ _ _ _` when greens exist scores 0.0 instead of 0.60.
 
-Pure RL cut repeats from 340 to 5–10, raised green-slot tracking from 24.9% to 73.4%, and raised singleton yellow accuracy from 17/80 to 25/80, while singleton hits stayed at 0/80. Inspection of held-out traces showed that even when `G:` and `Y:` were 100% exact (e.g., `G: _ _ _ n t | Y: none | <guess>[right]</guess>`), emitting `<guess>[word]</guess>` as an opaque single BPE token prevented the 135M model from copying its own character-level `G:` slots into the guess. Scripts and logs are in `outputs/wordle-5letter-gbnf-rl/`.
+| Model | Dev Pass@1 (80) | Dev Pass@4 (20) | Repeats | Clue-consistent moves | Singleton green F1 | Singleton green copied | Singleton yellow exact (80) | Singleton hits (80) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BPE GBNF, frozen base | 1/80 | 1/20 | 340 | 0/395 | — | — | 17/80 | 0/80 |
+| BPE GBNF, step 160 | 1/80 | 1/20 | 10 | 7/398 | — | — | 25/80 | 0/80 |
+| Spaced GBNF v1, frozen base | 0/80 | 0/20 | 364 | 2/400 | — | 91.0% | 18/80 | 2/80 |
+| Spaced GBNF v1, step 100 | 2/80 | 2/20 | 18 | 12/393 | — | 99.4% | 30/80 | 1/80 |
+| Spaced GBNF v1, step 200 | 2/80 | 2/20 | 33 | 8/393 | — | 96.9% | 36/80 | 1/80 |
+| Spaced GBNF v2, step 80 | 1/80 | 1/20 | 30 | 5/399 | 0.188 | 98.1% | 35/80 | 3/80 |
+| Spaced GBNF v2, step 160 | 3/80 | 3/20 | 16 | 6/393 | 0.423 | 73.5% | 35/80 | 2/80 |
+
+BPE GBNF cut repeats from 340 to 5–10 and raised game green-slot accuracy to 73.4%, but opaque single-token BPE words prevented copying `G:` slots into `<guess>` (0/80 singleton hits). Spaced-letter GBNF raised green-to-guess copying to 99.4% and doubled singleton yellow exactness to 36/80, while exposing a `G: _ _ _ _ _` local optimum under slot-accuracy `green_exact`. Replacing `green_exact` with `green_f1` in v2 lifted singleton green F1 from 0.188 to 0.423, reached 3/80 Pass@1 (3/20 distinct dev words), and reached 3/80 held-out singleton hits (above the 0–1/80 ceiling of prior 5-letter Wordle RL runs). Held-out traces show a clean remaining structural asymmetry: left-to-right spaced GBNF copies prefix greens (positions 1–2, e.g. `G: s t _ _ _ -> [s t o n e]`), whereas suffix greens (positions 4–5, e.g. `G: _ _ _ _ t`) fail when the model commits to an incompatible first letter before reaching the end of the word. Scripts and logs are in `outputs/wordle-5letter-gbnf-rl/`, `outputs/wordle-5letter-spaced-gbnf-rl/`, and `outputs/wordle-5letter-spaced-gbnf-rl-v2/`.
 
 ## Next decision
 
-Replace opaque BPE words in the 5-letter Wordle GBNF grammar with **spaced-character words** (`<guess>[s t e e l]</guess>`, constrained to the exact same static 156-word pool) so the 135M policy can copy known letters directly from `G:` slot-by-slot under pure RL, and re-evaluate on the 80 dev games and 80 held-out dev singleton boards.
+Address the left-to-right suffix-green planning bottleneck in 5-letter Wordle pure RL (e.g., propose-and-check 2 candidates in-context using the model's own character-level scratchpad, or increase pure-RL scale/group size once `green_f1` and `yellow_f1` converge on single-turn boards) before evaluating on the reserved 20-word final benchmark.
 
 [Existing checked-in experiment history](README.md) · [Verified PrefixRL dataset](https://huggingface.co/datasets/Pradheep1647/wordle-prefixrl-dsv4.1flash)
