@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
@@ -148,17 +149,24 @@ def shift_tensor_right(t: Float[Tensor, "batch seq"], pad_value: float | None = 
     return torch.cat([torch.full((t.shape[0], 1), pad_value, device=t.device, dtype=t.dtype), t[:, :-1]], dim=1)
 
 
+_METRIC_LIMIT = 1e30
+_LOG_METRIC_LIMIT = math.log(_METRIC_LIMIT)
+_LOG_REF_KL_MAX_RATIO = math.log(1e4)
+
+
 def _safe_mean(values: Tensor, mask: Tensor) -> Tensor:
     """Mean of values over a boolean mask; returns 0 when mask is empty."""
     denom = torch.clamp_min(mask.sum(), 1)
-    return (values[mask] / denom).sum()
+    return torch.where(mask, values, 0.0).sum() / denom
 
 
 def _mismatch_kl_from_log_ratio(log_importance_ratio: Tensor) -> Tensor:
     # Keep headroom for FP32 reductions across tokens and ranks.
-    metric_limit = log_importance_ratio.new_tensor(1e30)
-    mismatch_kl = torch.expm1(log_importance_ratio.clamp(max=metric_limit.log())) - log_importance_ratio
-    return mismatch_kl.clamp(max=metric_limit)
+    with torch.no_grad():
+        lr = log_importance_ratio.detach()
+        mismatch_kl = torch.expm1(lr.clamp(max=_LOG_METRIC_LIMIT))
+        mismatch_kl.sub_(lr)
+        return mismatch_kl.clamp_(max=_METRIC_LIMIT)
 
 
 def masked_reverse_kl(logprobs: Tensor, reference_logprobs: Tensor, valid: Tensor) -> Tensor:
@@ -168,8 +176,11 @@ def masked_reverse_kl(logprobs: Tensor, reference_logprobs: Tensor, valid: Tenso
     return (logprobs.exp() * (logprobs - reference_logprobs)).sum(dim=-1)
 
 
-def _capped_importance_ratio(log_importance_ratio: Tensor, max_ratio: float) -> Tensor:
-    capped_log_ratio = log_importance_ratio.detach().clamp(max=log_importance_ratio.new_tensor(max_ratio).log())
+def _capped_importance_ratio(
+    log_importance_ratio: Tensor, max_ratio: float, log_max_ratio: float | None = None
+) -> Tensor:
+    log_max = math.log(max_ratio) if log_max_ratio is None else log_max_ratio
+    capped_log_ratio = log_importance_ratio.detach().clamp(max=log_max)
     return torch.exp(capped_log_ratio + (log_importance_ratio - log_importance_ratio.detach()))
 
 
@@ -192,29 +203,35 @@ class IPOLoss:
 
     def __init__(self, config: IPOLossConfig):
         self.config = config
+        self._log_max_ratio = math.log(config.max_importance_ratio)
 
     def loss(self, inputs: LossInputs) -> LossOutputs:
         loss_config = self.config
-        trainer_logprobs = inputs.trainer_logprobs[inputs.loss_mask]
-        inference_logprobs = inputs.inference_logprobs[inputs.loss_mask]
-        advantages = inputs.advantages[inputs.loss_mask]
-        weights = inputs.loss_weights[inputs.loss_mask] if inputs.loss_weights is not None else None
-
+        mask = inputs.loss_mask
+        trainer_logprobs = torch.where(mask, inputs.trainer_logprobs, 0.0)
+        inference_logprobs = torch.where(mask, inputs.inference_logprobs, 0.0)
         log_importance_ratio = trainer_logprobs - inference_logprobs
-        larger_logprob = torch.maximum(trainer_logprobs, inference_logprobs)
-        smaller_logprob = torch.minimum(trainer_logprobs, inference_logprobs)
-        # |e^logp - e^logq| = e^max(logp, logq) - e^min(logp, logq)
-        # = e^max(logp, logq) * (1 - e^(min(logp, logq) - max(logp, logq)))
-        # = e^max(logp, logq) * -expm1(min(logp, logq) - max(logp, logq)).
-        # expm1 avoids cancellation in 1 - e^x when x is near zero.
-        abs_probs_diff = torch.exp(larger_logprob) * -torch.expm1(smaller_logprob - larger_logprob)
-        is_masked = abs_probs_diff > loss_config.eps
-        keep_mask = ~is_masked
 
-        importance_ratio = _capped_importance_ratio(log_importance_ratio[keep_mask], loss_config.max_importance_ratio)
-        pg_loss = -loss_config.adv_tau * advantages[keep_mask] * importance_ratio
-        if weights is not None:
-            pg_loss = pg_loss * weights[keep_mask]
+        with torch.no_grad():
+            t_det = trainer_logprobs.detach()
+            larger_logprob = torch.maximum(t_det, inference_logprobs)
+            smaller_logprob = torch.minimum(t_det, inference_logprobs)
+            # |e^logp - e^logq| = e^max(logp, logq) * -expm1(min(logp, logq) - max(logp, logq)).
+            # expm1 avoids cancellation in 1 - e^x when x is near zero.
+            smaller_logprob.sub_(larger_logprob)
+            abs_probs_diff = torch.expm1(smaller_logprob).neg_().mul_(larger_logprob.exp_())
+            is_masked = mask & (abs_probs_diff > loss_config.eps)
+            keep_mask = mask & ~is_masked
+            valid_count = mask.sum().clamp_min(1)
+
+        safe_log_ratio = torch.where(keep_mask, log_importance_ratio, 0.0)
+        safe_advantages = torch.where(keep_mask, inputs.advantages, 0.0)
+        importance_ratio = _capped_importance_ratio(
+            safe_log_ratio, loss_config.max_importance_ratio, self._log_max_ratio
+        )
+        pg_loss = -loss_config.adv_tau * safe_advantages * importance_ratio
+        if inputs.loss_weights is not None:
+            pg_loss = pg_loss * torch.where(keep_mask, inputs.loss_weights, 0.0)
         loss = pg_loss.sum()
 
         mismatch_kl = _mismatch_kl_from_log_ratio(log_importance_ratio)
@@ -222,7 +239,7 @@ class IPOLoss:
         metrics = {
             "masked_mismatch_kl": _safe_mean(mismatch_kl, is_masked),
             "unmasked_mismatch_kl": _safe_mean(mismatch_kl, keep_mask),
-            "is_masked": is_masked.sum() / max(is_masked.numel(), 1),
+            "is_masked": is_masked.sum() / valid_count,
         }
 
         return LossOutputs(loss=loss, metrics=metrics)
@@ -234,40 +251,49 @@ class IcePopLoss:
 
     def __init__(self, config: IcePopLossConfig):
         self.config = config
+        self._log_ratio_low = math.log(config.ratio_low)
+        self._log_ratio_high = math.log(config.ratio_high)
 
     def loss(self, inputs: LossInputs) -> LossOutputs:
         loss_config = self.config
-        log_importance_ratio = inputs.trainer_logprobs[inputs.loss_mask] - inputs.inference_logprobs[inputs.loss_mask]
-        advantages = inputs.advantages[inputs.loss_mask]
-        weights = inputs.loss_weights[inputs.loss_mask] if inputs.loss_weights is not None else None
+        mask = inputs.loss_mask
+        trainer_logprobs = torch.where(mask, inputs.trainer_logprobs, 0.0)
+        inference_logprobs = torch.where(mask, inputs.inference_logprobs, 0.0)
+        log_importance_ratio = trainer_logprobs - inference_logprobs
 
-        log_ratio_low = log_importance_ratio.new_tensor(loss_config.ratio_low).log()
-        log_ratio_high = log_importance_ratio.new_tensor(loss_config.ratio_high).log()
-        detached_log_ratio = log_importance_ratio.detach()
-        is_masked = (detached_log_ratio < log_ratio_low) | (detached_log_ratio > log_ratio_high)
-        keep_mask = ~is_masked
+        with torch.no_grad():
+            detached_log_ratio = log_importance_ratio.detach()
+            is_masked = mask & (
+                (detached_log_ratio < self._log_ratio_low) | (detached_log_ratio > self._log_ratio_high)
+            )
+            keep_mask = mask & ~is_masked
+            valid_count = mask.sum().clamp_min(1)
 
-        importance_ratio = torch.exp(log_importance_ratio[keep_mask])
-        per_token_loss = -loss_config.adv_tau * advantages[keep_mask] * importance_ratio
-        if weights is not None:
-            per_token_loss = per_token_loss * weights[keep_mask]
+        safe_log_ratio = torch.where(keep_mask, log_importance_ratio, 0.0)
+        safe_advantages = torch.where(keep_mask, inputs.advantages, 0.0)
+        importance_ratio = torch.exp(safe_log_ratio)
+        per_token_loss = -loss_config.adv_tau * safe_advantages * importance_ratio
+        if inputs.loss_weights is not None:
+            per_token_loss = per_token_loss * torch.where(keep_mask, inputs.loss_weights, 0.0)
         loss = per_token_loss.sum()
 
         centering_metrics = {}
-        if loss_config.score_centering and log_importance_ratio.numel():
+        if loss_config.score_centering and bool(mask.any()):
             head, sampler, valid = _centering_head(inputs)
+            advantages = inputs.advantages[mask]
+            weights = inputs.loss_weights[mask] if inputs.loss_weights is not None else None
             with torch.no_grad():
                 p = head.exp().masked_fill(~valid, 0.0)
                 q = sampler.exp().masked_fill(~valid, 0.0)
                 head_log_ratio = head - sampler
-                accepted = valid & (head_log_ratio >= log_ratio_low) & (head_log_ratio <= log_ratio_high)
+                accepted = valid & (head_log_ratio >= self._log_ratio_low) & (head_log_ratio <= self._log_ratio_high)
                 mass = p.masked_fill(~accepted, 0.0)
                 p_tail = (1.0 - p.sum(-1)).clamp_min(1e-6)
                 q_tail = (1.0 - q.sum(-1)).clamp_min(1e-6)
                 tail_log_ratio = -(q_tail / p_tail).log()
-                alpha = ((tail_log_ratio >= log_ratio_low) & (tail_log_ratio <= log_ratio_high)).to(p.dtype)
+                alpha = ((tail_log_ratio >= self._log_ratio_low) & (tail_log_ratio <= self._log_ratio_high)).to(p.dtype)
                 if inputs.sampler_support_complete is not None:
-                    alpha = alpha.masked_fill(inputs.sampler_support_complete[inputs.loss_mask], 0.0)
+                    alpha = alpha.masked_fill(inputs.sampler_support_complete[mask], 0.0)
                 mass = mass - alpha.unsqueeze(-1) * p
                 centering_metrics["score_centering/tail_scale"] = alpha
                 centering_metrics["score_centering/head_mass"] = q.sum(-1)
@@ -284,7 +310,7 @@ class IcePopLoss:
         metrics = {
             "masked_mismatch_kl": _safe_mean(mismatch_kl, is_masked),
             "unmasked_mismatch_kl": _safe_mean(mismatch_kl, keep_mask),
-            "is_masked": is_masked.sum() / max(is_masked.numel(), 1),
+            "is_masked": is_masked.sum() / valid_count,
             **centering_metrics,
         }
         return LossOutputs(loss=loss, metrics=metrics)
@@ -295,27 +321,36 @@ class PPOLoss:
 
     def __init__(self, config: PPOLossConfig):
         self.config = config
+        self._log_ratio_low = math.log(config.ratio_low)
+        self._log_ratio_high = math.log(config.ratio_high)
+        self._log_max_ratio = math.log(config.max_importance_ratio)
 
     def loss(self, inputs: LossInputs) -> LossOutputs:
         config = self.config
-        logprobs = inputs.trainer_logprobs[inputs.loss_mask]
-        log_ratio = logprobs - inputs.inference_logprobs[inputs.loss_mask]
-        advantages = config.adv_tau * inputs.advantages[inputs.loss_mask]
+        mask = inputs.loss_mask
+        logprobs = torch.where(mask, inputs.trainer_logprobs, 0.0)
+        inference_logprobs = torch.where(mask, inputs.inference_logprobs, 0.0)
+        log_ratio = logprobs - inference_logprobs
+        advantages = config.adv_tau * torch.where(mask, inputs.advantages, 0.0)
 
-        ratio = _capped_importance_ratio(log_ratio, config.max_importance_ratio)
+        ratio = _capped_importance_ratio(log_ratio, config.max_importance_ratio, self._log_max_ratio)
         clipped_ratio = ratio.clamp(config.ratio_low, config.ratio_high)
         per_token_loss = -torch.minimum(advantages * ratio, advantages * clipped_ratio)
         if inputs.loss_weights is not None:
-            per_token_loss = per_token_loss * inputs.loss_weights[inputs.loss_mask]
+            per_token_loss = per_token_loss * torch.where(mask, inputs.loss_weights, 0.0)
 
-        clipped = ((advantages > 0) & (log_ratio.detach() > log_ratio.new_tensor(config.ratio_high).log())) | (
-            (advantages < 0) & (log_ratio.detach() < log_ratio.new_tensor(config.ratio_low).log())
-        )
-        metrics = {
-            "is_clipped": clipped.sum() / max(clipped.numel(), 1),
-            "ratio_capped": (log_ratio.detach() > log_ratio.new_tensor(config.max_importance_ratio).log()).sum()
-            / max(log_ratio.numel(), 1),
-        }
+        with torch.no_grad():
+            detached_log_ratio = log_ratio.detach()
+            valid_count = mask.sum().clamp_min(1)
+            clipped = mask & (
+                ((advantages > 0) & (detached_log_ratio > self._log_ratio_high))
+                | ((advantages < 0) & (detached_log_ratio < self._log_ratio_low))
+            )
+            capped = mask & (detached_log_ratio > self._log_max_ratio)
+            metrics = {
+                "is_clipped": clipped.sum() / valid_count,
+                "ratio_capped": capped.sum() / valid_count,
+            }
         return LossOutputs(loss=per_token_loss.sum(), metrics=metrics)
 
 
@@ -324,30 +359,33 @@ class CISPOLoss:
 
     def __init__(self, config: CISPOLossConfig):
         self.config = config
+        self._log_ratio_high = math.log(config.ratio_high)
+        self._log_ratio_low = math.log(config.ratio_low) if config.ratio_low else None
 
     def loss(self, inputs: LossInputs) -> LossOutputs:
         config = self.config
-        logprobs = inputs.trainer_logprobs[inputs.loss_mask]
-        log_ratio = logprobs - inputs.inference_logprobs[inputs.loss_mask]
-        advantages = config.adv_tau * inputs.advantages[inputs.loss_mask]
+        mask = inputs.loss_mask
+        logprobs = torch.where(mask, inputs.trainer_logprobs, 0.0)
+        inference_logprobs = torch.where(mask, inputs.inference_logprobs, 0.0)
+        advantages = config.adv_tau * torch.where(mask, inputs.advantages, 0.0)
 
-        detached_log_ratio = log_ratio.detach()
-        log_ratio_high = log_ratio.new_tensor(config.ratio_high).log()
-        clipped_log_ratio = detached_log_ratio.clamp(max=log_ratio_high)
-        is_clipped = detached_log_ratio > log_ratio_high
-        if config.ratio_low:
-            log_ratio_low = log_ratio.new_tensor(config.ratio_low).log()
-            clipped_log_ratio = clipped_log_ratio.clamp(min=log_ratio_low)
-            is_clipped = is_clipped | (detached_log_ratio < log_ratio_low)
-        importance_weight = clipped_log_ratio.exp()
+        with torch.no_grad():
+            detached_log_ratio = logprobs.detach() - inference_logprobs
+            clipped_log_ratio = detached_log_ratio.clamp(max=self._log_ratio_high)
+            is_clipped = mask & (detached_log_ratio > self._log_ratio_high)
+            if self._log_ratio_low is not None:
+                clipped_log_ratio.clamp_(min=self._log_ratio_low)
+                is_clipped |= mask & (detached_log_ratio < self._log_ratio_low)
+            importance_weight = clipped_log_ratio.exp_()
+            valid_count = mask.sum().clamp_min(1)
+            metrics = {
+                "is_clipped": is_clipped.sum() / valid_count,
+            }
 
         per_token_loss = -importance_weight * advantages * logprobs
         if inputs.loss_weights is not None:
-            per_token_loss = per_token_loss * inputs.loss_weights[inputs.loss_mask]
+            per_token_loss = per_token_loss * torch.where(mask, inputs.loss_weights, 0.0)
 
-        metrics = {
-            "is_clipped": is_clipped.sum() / max(is_clipped.numel(), 1),
-        }
         return LossOutputs(loss=per_token_loss.sum(), metrics=metrics)
 
 
@@ -363,22 +401,25 @@ def ref_kl_loss_fn(inputs: LossInputs) -> LossOutputs:
     if inputs.ref_logprobs is None:
         raise ValueError("ref_kl loss type requires ref_logprobs — use the 'opd' or 'opsd' algorithm.")
 
-    trainer_logprobs = inputs.trainer_logprobs[inputs.loss_mask]
-    inference_logprobs = inputs.inference_logprobs[inputs.loss_mask]
-    ref_logprobs = inputs.ref_logprobs[inputs.loss_mask]
-    weights = inputs.loss_weights[inputs.loss_mask] if inputs.loss_weights is not None else None
+    mask = inputs.loss_mask
+    trainer_logprobs = torch.where(mask, inputs.trainer_logprobs, 0.0)
+    inference_logprobs = torch.where(mask, inputs.inference_logprobs, 0.0)
+    ref_logprobs = torch.where(mask, inputs.ref_logprobs, 0.0)
     log_importance_ratio = trainer_logprobs - inference_logprobs
 
-    probs_diff = torch.exp(trainer_logprobs) - torch.exp(inference_logprobs)
-    is_masked = probs_diff < -0.2
-    keep_mask = ~is_masked
+    with torch.no_grad():
+        probs_diff = torch.exp(trainer_logprobs.detach()) - torch.exp(inference_logprobs)
+        is_masked = mask & (probs_diff < -0.2)
+        keep_mask = mask & ~is_masked
+        valid_count = mask.sum().clamp_min(1)
+        ref_kl = ref_logprobs - trainer_logprobs.detach()
 
-    ref_kl = ref_logprobs - trainer_logprobs
-
-    importance_ratio = _capped_importance_ratio(log_importance_ratio[keep_mask], 1e4)
-    pg_loss = -ref_kl[keep_mask].detach() * importance_ratio
-    if weights is not None:
-        pg_loss = pg_loss * weights[keep_mask]
+    safe_log_ratio = torch.where(keep_mask, log_importance_ratio, 0.0)
+    safe_ref_kl = torch.where(keep_mask, ref_kl, 0.0)
+    importance_ratio = _capped_importance_ratio(safe_log_ratio, 1e4, _LOG_REF_KL_MAX_RATIO)
+    pg_loss = -safe_ref_kl * importance_ratio
+    if inputs.loss_weights is not None:
+        pg_loss = pg_loss * torch.where(keep_mask, inputs.loss_weights, 0.0)
     loss = pg_loss.sum()
     mismatch_kl = _mismatch_kl_from_log_ratio(log_importance_ratio)
 
@@ -387,8 +428,8 @@ def ref_kl_loss_fn(inputs: LossInputs) -> LossOutputs:
     metrics = {
         "ref_kl/masked_mismatch_kl": _safe_mean(mismatch_kl, is_masked),
         "ref_kl/unmasked_mismatch_kl": _safe_mean(mismatch_kl, keep_mask),
-        "ref_kl/is_masked": is_masked.sum() / max(is_masked.numel(), 1),
-        "ref_kl": ref_kl.sum() / max(ref_kl.numel(), 1),
+        "ref_kl/is_masked": is_masked.sum() / valid_count,
+        "ref_kl": ref_kl.sum() / valid_count,
     }
 
     return LossOutputs(loss=loss, metrics=metrics)
@@ -397,15 +438,14 @@ def ref_kl_loss_fn(inputs: LossInputs) -> LossOutputs:
 def ce_loss_fn(inputs: LossInputs) -> LossOutputs:
     """Cross-entropy loss type: masked negative log-likelihood (SFT / ECHO
     observation prediction)."""
-    trainer_logprobs = inputs.trainer_logprobs
-    loss_mask = inputs.loss_mask
-
-    nll = -trainer_logprobs
+    mask = inputs.loss_mask
+    safe_nll = torch.where(mask, -inputs.trainer_logprobs, 0.0)
     if inputs.loss_weights is not None:
-        nll = nll * inputs.loss_weights
-    loss = nll[loss_mask].sum()
+        loss = (safe_nll * torch.where(mask, inputs.loss_weights, 0.0)).sum()
+    else:
+        loss = safe_nll.sum()
     metrics = {
-        "nll": _safe_mean(-trainer_logprobs, loss_mask),
+        "nll": safe_nll.sum() / mask.sum().clamp_min(1),
     }
     return LossOutputs(loss=loss, metrics=metrics)
 
