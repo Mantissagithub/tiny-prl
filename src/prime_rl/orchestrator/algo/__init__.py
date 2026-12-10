@@ -33,6 +33,7 @@ from prime_rl.orchestrator.algo.opsd import OPSDAlgorithm
 from prime_rl.orchestrator.algo.rae import RAEAlgorithm
 from prime_rl.orchestrator.algo.routing import assign_advantages, stamp_loss_routing
 from prime_rl.orchestrator.algo.sft import SFTDistillAlgorithm
+from prime_rl.orchestrator.algo.vtrace import VTraceResult, VTraceTurnCredit, turn_log_ratios, vtrace_returns
 
 if TYPE_CHECKING:
     from prime_rl.configs.algorithm import AlgoConfig
@@ -74,7 +75,11 @@ __all__ = [
     "OPSDAlgorithm",
     "RAEAlgorithm",
     "SFTDistillAlgorithm",
+    "VTraceResult",
+    "VTraceTurnCredit",
     "build_algorithm",
     "assign_advantages",
     "stamp_loss_routing",
+    "turn_log_ratios",
+    "vtrace_returns",
 ]
